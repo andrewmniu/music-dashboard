@@ -26,12 +26,12 @@ def _date_filters(start: date | None, end: date | None):
 def _bucket_for_span(days: int) -> str:
     """Pick a time-bucket granularity that keeps the x-axis readable.
 
-    Short ranges get daily resolution (a single month shows ~30 points instead
-    of one), medium ranges weekly, and long ranges monthly.
+    Short ranges get daily resolution, medium ranges (a few weeks up to ~10
+    months, e.g. a 3-month window) weekly, and long ranges monthly.
     """
-    if days <= 95:
+    if days <= 45:
         return "day"
-    if days <= 270:
+    if days <= 300:
         return "week"
     return "month"
 

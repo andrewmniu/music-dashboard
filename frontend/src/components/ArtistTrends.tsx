@@ -1,33 +1,39 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { LineChart, Text, Title } from "@tremor/react";
+import type { DateRange } from "react-day-picker";
 import {
   fetchArtistTrends,
+  fetchBounds,
   fetchTopArtists,
   searchArtists,
   type ArtistTrends as Trends,
   type Bucket,
 } from "../api";
 import { toYMD } from "../lib/format";
+import { DateRangeFilter } from "./DateRangeFilter";
 
-// Quick zoom presets for the time axis (instead of hand-picking dates).
-const RANGES = ["3M", "1Y", "5Y", "All"] as const;
-type RangeKey = (typeof RANGES)[number];
+// The time window is an explicit [start, end] (ms). Ctrl/⌘+scroll zooms it
+// smoothly, centered on the cursor so you can drill into any section. Presets
+// are quick jumps that snap the window to a span ending today.
+const DAY_MS = 86_400_000;
+const PRESETS: { label: string; days: number | null }[] = [
+  { label: "3M", days: 90 },
+  { label: "1Y", days: 365 },
+  { label: "5Y", days: 1825 },
+  { label: "All", days: null }, // null = full data range
+];
+const MIN_SPAN_MS = 14 * DAY_MS; // don't zoom in tighter than two weeks
+const ZOOM_RATE = 0.01; // window scale per unit of wheel delta (higher = faster)
+
+interface Window {
+  start: number;
+  end: number;
+}
 
 /** A picked artist: in the chip row, optionally drawn on the chart. */
 interface Pick {
   name: string;
   visible: boolean;
-}
-
-/** Resolve a zoom preset to local YYYY-MM-DD bounds ("All" = unbounded). */
-function rangeBounds(r: RangeKey): { start?: string; end?: string } {
-  if (r === "All") return {};
-  const end = new Date();
-  const start = new Date(end);
-  if (r === "3M") start.setMonth(end.getMonth() - 3);
-  if (r === "1Y") start.setFullYear(end.getFullYear() - 1);
-  if (r === "5Y") start.setFullYear(end.getFullYear() - 5);
-  return { start: toYMD(start), end: toYMD(end) };
 }
 
 // Tremor chart colors, cycled across however many artists are selected.
@@ -73,33 +79,64 @@ function formatBucket(iso: string, bucket: Bucket): string {
 }
 
 export function ArtistTrends() {
-  const [rangeKey, setRangeKey] = useState<RangeKey>("1Y");
+  const todayMs = useMemo(() => Date.now(), []);
+  const [dataMin, setDataMin] = useState(todayMs - 365 * 20 * DAY_MS);
+  const [win, setWin] = useState<Window>({
+    start: todayMs - 365 * DAY_MS,
+    end: todayMs,
+  });
+  const [committedWin, setCommittedWin] = useState<Window>(win);
+
+  // Earliest play, so zooming all the way out lands on the full range.
+  useEffect(() => {
+    fetchBounds()
+      .then((b) => {
+        const [y, m, d] = b.earliest.split("-").map(Number);
+        setDataMin(new Date(y, m - 1, d).getTime());
+      })
+      .catch(() => {});
+  }, []);
+
+  // Debounce the window so continuous scrolling doesn't spam the API.
+  useEffect(() => {
+    const id = setTimeout(() => setCommittedWin(win), 150);
+    return () => clearTimeout(id);
+  }, [win]);
+
+  const isAll =
+    committedWin.start <= dataMin + DAY_MS && committedWin.end >= todayMs - DAY_MS;
   const { start: effStart, end: effEnd } = useMemo(
-    () => rangeBounds(rangeKey),
-    [rangeKey],
+    () => ({
+      start: isAll ? undefined : toYMD(new Date(committedWin.start)),
+      end: toYMD(new Date(committedWin.end)),
+    }),
+    [committedWin, isAll],
   );
 
-  // The picked artists (order = color order); some may be toggled off-screen.
+  // The picked artists; some may be toggled off (kept as a chip, no line).
   const [picks, setPicks] = useState<Pick[]>([]);
   const seeded = useRef(false);
   const [data, setData] = useState<Trends | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // On range change, merge in that range's top artists. First load shows them;
-  // later they arrive hidden so the hand-picked set is preserved.
+  // On range change, keep the selected (visible) artists and replace the
+  // unselected suggestions with this range's top artists (hidden by default;
+  // shown on first load).
   useEffect(() => {
     let cancelled = false;
     fetchTopArtists({ start: effStart, end: effEnd, limit: 8 })
       .then((top) => {
         if (cancelled) return;
+        // Flip the ref outside the updater so it stays pure (StrictMode-safe).
+        const firstLoad = !seeded.current;
+        seeded.current = true;
         setPicks((prev) => {
-          const have = new Set(prev.map((p) => p.name));
-          const firstLoad = !seeded.current;
-          seeded.current = true;
+          const kept = prev.filter((p) => p.visible);
+          const keptNames = new Set(kept.map((p) => p.name));
           const additions = top
-            .filter((n) => !have.has(n))
+            .filter((n) => !keptNames.has(n))
             .map((n) => ({ name: n, visible: firstLoad }));
-          return [...prev, ...additions];
+          return [...kept, ...additions];
         });
       })
       .catch((e) => !cancelled && setError(String(e)));
@@ -160,6 +197,61 @@ export function ArtistTrends() {
     );
   }
 
+  // Snap to a preset span ending today ("All" = whole data range).
+  function applyPreset(days: number | null) {
+    setWin({ start: days === null ? dataMin : todayMs - days * DAY_MS, end: todayMs });
+  }
+
+  // Custom range from the date picker; clearing resets to the last year.
+  function applyCustomRange(range: DateRange | undefined) {
+    if (range?.from && range?.to) {
+      setWin({ start: range.from.getTime(), end: range.to.getTime() });
+    } else if (!range) {
+      setWin({ start: todayMs - 365 * DAY_MS, end: todayMs });
+    }
+  }
+  const pickerValue: DateRange = {
+    from: new Date(committedWin.start),
+    to: new Date(committedWin.end),
+  };
+
+  // Ctrl/⌘ + scroll zooms the window, centered on the date under the cursor, so
+  // you can drill into a specific section. Scroll down widens, up narrows.
+  const chartRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = chartRef.current;
+    if (!el) return;
+    function onWheel(e: WheelEvent) {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      // Anchor on the plot area (the cartesian grid), falling back to the box.
+      const grid = el!.querySelector(".recharts-cartesian-grid")?.getBoundingClientRect();
+      const rect = grid ?? el!.getBoundingClientRect();
+      // Cursor position as a fraction of the plot width (center if unmeasurable).
+      const f =
+        rect.width > 0
+          ? Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width))
+          : 0.5;
+      const factor = Math.exp(e.deltaY * ZOOM_RATE);
+      setWin((prev) => {
+        const anchor = prev.start + f * (prev.end - prev.start);
+        let start = anchor - (anchor - prev.start) * factor;
+        let end = anchor + (prev.end - anchor) * factor;
+        // Clamp to the data range, then enforce a minimum span around the anchor.
+        start = Math.max(dataMin, start);
+        end = Math.min(todayMs, end);
+        if (end - start < MIN_SPAN_MS) {
+          const c = (start + end) / 2;
+          start = Math.max(dataMin, c - MIN_SPAN_MS / 2);
+          end = Math.min(todayMs, start + MIN_SPAN_MS);
+        }
+        return { start, end };
+      });
+    }
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [dataMin, todayMs]);
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -170,21 +262,37 @@ export function ArtistTrends() {
             line.
           </Text>
         </div>
-        <div className="flex rounded-tremor-small border border-tremor-border p-0.5 dark:border-dark-tremor-border">
-          {RANGES.map((r) => (
-            <button
-              key={r}
-              onClick={() => setRangeKey(r)}
-              className={
-                "rounded-[0.3rem] px-2.5 py-1 text-tremor-default " +
-                (r === rangeKey
-                  ? "bg-tremor-brand text-tremor-brand-inverted"
-                  : "text-tremor-content hover:text-tremor-content-strong dark:text-dark-tremor-content dark:hover:text-dark-tremor-content-strong")
-              }
-            >
-              {r}
-            </button>
-          ))}
+        <div className="flex items-center gap-2">
+          <div className="flex rounded-tremor-small border border-tremor-border p-0.5 dark:border-dark-tremor-border">
+            {PRESETS.map((p) => {
+              const spanDays = (committedWin.end - committedWin.start) / DAY_MS;
+              const endsToday = committedWin.end >= todayMs - DAY_MS;
+              const active =
+                p.days === null
+                  ? isAll
+                  : !isAll && endsToday && Math.abs(spanDays - p.days) < 1;
+              return (
+                <button
+                  key={p.label}
+                  onClick={() => applyPreset(p.days)}
+                  className={
+                    "rounded-[0.3rem] px-2.5 py-1 text-tremor-default " +
+                    (active
+                      ? "bg-tremor-brand text-tremor-brand-inverted"
+                      : "text-tremor-content hover:text-tremor-content-strong dark:text-dark-tremor-content dark:hover:text-dark-tremor-content-strong")
+                  }
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+          <DateRangeFilter
+            value={pickerValue}
+            onChange={applyCustomRange}
+            earliest={new Date(dataMin)}
+            latest={new Date(todayMs)}
+          />
         </div>
       </div>
 
@@ -230,26 +338,81 @@ export function ArtistTrends() {
 
       {error && <Text className="text-red-500">{error}</Text>}
 
-      {categories.length > 0 && data && data.points.length > 0 ? (
-        <LineChart
-          data={chartData}
-          index="date"
-          categories={categories}
-          colors={colors}
-          showLegend={false}
-          showAnimation
-          curveType="monotone"
-          connectNulls
-          yAxisWidth={40}
-          className="h-80"
-        />
-      ) : (
-        <Text className="py-12 text-center text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
-          {picks.length === 0
-            ? "No artists selected — search above to add some."
-            : "No lines shown — click an artist above to display it."}
-        </Text>
-      )}
+      <div ref={chartRef}>
+        {categories.length > 0 && data && data.points.length > 0 ? (
+          <LineChart
+            data={chartData}
+            index="date"
+            categories={categories}
+            colors={colors}
+            showLegend={false}
+            showAnimation={false}
+            curveType="monotone"
+            connectNulls
+            yAxisWidth={40}
+            className="h-80"
+            customTooltip={(props) => (
+              <SortedTooltip {...props} colorOf={colorOf} />
+            )}
+          />
+        ) : (
+          <Text className="py-12 text-center text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
+            {picks.length === 0
+              ? "No artists selected — search above to add some."
+              : "No lines shown — click an artist above to display it."}
+          </Text>
+        )}
+      </div>
+
+      <Text className="text-right text-tremor-label text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
+        Tip: Ctrl/⌘ + scroll over the chart to zoom; it centers on the cursor.
+      </Text>
+    </div>
+  );
+}
+
+/** Tooltip listing artists by descending plays at the hovered point. */
+function SortedTooltip({
+  active,
+  payload,
+  label,
+  colorOf,
+}: {
+  active?: boolean;
+  payload?: { dataKey?: string; name?: string; value?: number }[];
+  label?: string;
+  colorOf: (name: string) => string;
+}) {
+  if (!active || !payload?.length) return null;
+  const rows = payload
+    .filter((p) => p.value != null)
+    .sort((a, b) => (b.value ?? 0) - (a.value ?? 0));
+  return (
+    <div className="rounded-tremor-default border border-tremor-border bg-tremor-background p-2 text-tremor-default shadow-tremor-dropdown dark:border-dark-tremor-border dark:bg-dark-tremor-background">
+      <div className="mb-1 border-b border-tremor-border pb-1 font-medium text-tremor-content-strong dark:border-dark-tremor-border dark:text-dark-tremor-content-strong">
+        {label}
+      </div>
+      <div className="space-y-0.5">
+        {rows.map((r) => {
+          const name = (r.dataKey ?? r.name) as string;
+          return (
+            <div key={name} className="flex items-center justify-between gap-4">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: COLOR_HEX[colorOf(name)] }}
+                />
+                <span className="text-tremor-content dark:text-dark-tremor-content">
+                  {name}
+                </span>
+              </div>
+              <span className="tabular-nums font-medium text-tremor-content-strong dark:text-dark-tremor-content-strong">
+                {r.value}
+              </span>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
