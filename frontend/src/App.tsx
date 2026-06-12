@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
-import { Button, Card, Flex, Text, Title } from "@tremor/react";
+import {
+  Button,
+  Card,
+  Flex,
+  Tab,
+  TabGroup,
+  TabList,
+  Text,
+  Title,
+} from "@tremor/react";
 import type { DateRange } from "react-day-picker";
 import {
   fetchArtwork,
@@ -8,6 +17,7 @@ import {
   type HistoryPage,
 } from "./api";
 import { HistoryList } from "./components/HistoryList";
+import { ArtistTrends } from "./components/ArtistTrends";
 import { DateRangeFilter } from "./components/DateRangeFilter";
 import { parseYMD, toYMD } from "./lib/format";
 
@@ -51,6 +61,7 @@ function PageJump({
 }
 
 export default function App() {
+  const [tab, setTab] = useState<"history" | "artists">("history");
   const [page, setPage] = useState(1);
   const [range, setRange] = useState<DateRange | undefined>();
   const [bounds, setBounds] = useState<{ earliest: Date; latest: Date } | null>(
@@ -81,8 +92,9 @@ export default function App() {
     setPage(1);
   }, [start, end]);
 
-  // Load a page of history.
+  // Load a page of history (only while the History tab is active).
   useEffect(() => {
+    if (tab !== "history") return;
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -93,7 +105,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [page, start, end]);
+  }, [tab, page, start, end]);
 
   // Fill in artwork for any track ids we haven't fetched yet (best-effort).
   useEffect(() => {
@@ -110,22 +122,41 @@ export default function App() {
 
   return (
     <main className="mx-auto max-w-4xl p-6">
-      <Title>Listening history</Title>
+      <Title>Listening dashboard</Title>
       <Text className="mb-4">
-        {data ? `${data.total.toLocaleString()} plays` : " "}
+        {tab === "history" && data ? `${data.total.toLocaleString()} plays` : " "}
       </Text>
 
-      <Flex justifyContent="start" className="mb-4">
-        {bounds && (
-          <DateRangeFilter
-            value={range}
-            onChange={setRange}
-            earliest={bounds.earliest}
-            latest={today}
-          />
-        )}
-      </Flex>
+      <TabGroup
+        index={tab === "history" ? 0 : 1}
+        onIndexChange={(i) => setTab(i === 0 ? "history" : "artists")}
+      >
+        <TabList className="mb-4">
+          <Tab>History</Tab>
+          <Tab>Artists</Tab>
+        </TabList>
+      </TabGroup>
 
+      {tab === "history" && (
+        <Flex justifyContent="start" className="mb-4">
+          {bounds && (
+            <DateRangeFilter
+              value={range}
+              onChange={setRange}
+              earliest={bounds.earliest}
+              latest={today}
+            />
+          )}
+        </Flex>
+      )}
+
+      {tab === "artists" && (
+        <Card>
+          <ArtistTrends />
+        </Card>
+      )}
+
+      {tab === "history" && (
       <Card>
         {error && <Text className="text-red-500">{error}</Text>}
         {data && data.items.length === 0 && !loading && (
@@ -183,6 +214,7 @@ export default function App() {
           </Flex>
         )}
       </Card>
+      )}
     </main>
   );
 }
