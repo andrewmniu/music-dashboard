@@ -10,6 +10,11 @@ class Settings(BaseSettings):
     # Frontend origin allowed by CORS (Vite dev server by default).
     frontend_origin: str = "http://localhost:5173"
 
+    # Spotify app credentials, used to look up album artwork.
+    spotify_client_id: str
+    spotify_client_secret: str
+    spotify_refresh_token: str
+
     model_config = SettingsConfigDict(env_file=".env")
 
 

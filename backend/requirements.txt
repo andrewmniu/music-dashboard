@@ -3,3 +3,4 @@ uvicorn[standard]>=0.34
 psycopg[binary]>=3.2
 psycopg_pool>=3.2
 pydantic-settings>=2.6
+requests>=2.32

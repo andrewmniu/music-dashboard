@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
 from .db import pool
-from .routers import history
+from .routers import artwork, history
 
 
 @asynccontextmanager
@@ -26,6 +26,7 @@ app.add_middleware(
 )
 
 app.include_router(history.router, prefix="/api")
+app.include_router(artwork.router, prefix="/api")
 
 
 @app.get("/api/health")
