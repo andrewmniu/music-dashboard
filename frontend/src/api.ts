@@ -62,6 +62,7 @@ export interface TrendsQuery {
   end?: string; // YYYY-MM-DD (local)
   limit?: number;
   artists?: string[]; // explicit artists to plot (overrides top-N)
+  bucket?: Bucket; // force granularity (else auto from span)
 }
 
 export async function fetchArtistTrends(
@@ -72,18 +73,20 @@ export async function fetchArtistTrends(
   if (query.end) p.set("end", query.end);
   if (query.limit) p.set("limit", String(query.limit));
   if (query.artists?.length) p.set("artists", query.artists.join(","));
+  if (query.bucket) p.set("bucket", query.bucket);
   const res = await fetch(`/api/artists/trends?${p.toString()}`);
   if (!res.ok) throw new Error(`Failed to load artist trends (${res.status})`);
   return res.json();
 }
 
 export async function fetchTopArtists(
-  query: { start?: string; end?: string; limit?: number } = {},
+  query: { start?: string; end?: string; limit?: number; bucket?: Bucket } = {},
 ): Promise<string[]> {
   const p = new URLSearchParams();
   if (query.start) p.set("start", query.start);
   if (query.end) p.set("end", query.end);
   if (query.limit) p.set("limit", String(query.limit));
+  if (query.bucket) p.set("bucket", query.bucket);
   const res = await fetch(`/api/artists/top?${p.toString()}`);
   if (!res.ok) throw new Error(`Failed to load top artists (${res.status})`);
   return (await res.json()).artists;

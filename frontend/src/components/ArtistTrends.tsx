@@ -71,6 +71,19 @@ const COLOR_HEX: Record<string, string> = {
 const monthFmt = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric" });
 const dayFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
 
+/** Granularity for a window span (days), mirroring the backend thresholds. */
+function bucketFor(spanDays: number): Bucket {
+  if (spanDays <= 45) return "day";
+  if (spanDays <= 300) return "week";
+  return "month";
+}
+
+/** Bucket-start "YYYY-MM-DD" -> ms (local midnight, no tz shift). */
+function isoToMs(iso: string): number {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d).getTime();
+}
+
 /** Bucket-start "YYYY-MM-DD" -> axis label, granularity-aware (no tz shift). */
 function formatBucket(iso: string, bucket: Bucket): string {
   const [y, m, d] = iso.split("-").map(Number);
@@ -124,7 +137,8 @@ export function ArtistTrends() {
   // shown on first load).
   useEffect(() => {
     let cancelled = false;
-    fetchTopArtists({ start: effStart, end: effEnd, limit: 8 })
+    const spanDays = (committedWin.end - committedWin.start) / DAY_MS;
+    fetchTopArtists({ start: effStart, end: effEnd, limit: 5, bucket: bucketFor(spanDays) })
       .then((top) => {
         if (cancelled) return;
         // Flip the ref outside the updater so it stays pure (StrictMode-safe).
@@ -156,7 +170,8 @@ export function ArtistTrends() {
     }
     let cancelled = false;
     setError(null);
-    fetchArtistTrends({ start: effStart, end: effEnd, artists: names })
+    const spanDays = (committedWin.end - committedWin.start) / DAY_MS;
+    fetchArtistTrends({ start: effStart, end: effEnd, artists: names, bucket: bucketFor(spanDays) })
       .then((d) => !cancelled && setData(d))
       .catch((e) => !cancelled && setError(String(e)));
     return () => {
@@ -164,13 +179,20 @@ export function ArtistTrends() {
     };
   }, [namesKey, effStart, effEnd]);
 
+  // Filter to the live zoom window for immediate viewport feedback on scroll;
+  // committedWin data may cover a wider range while a new fetch is in flight.
   const chartData = useMemo(
     () =>
-      data?.points.map((p) => ({
-        ...p,
-        date: formatBucket(String(p.date), data.bucket),
-      })) ?? [],
-    [data],
+      data?.points
+        .filter((p) => {
+          const ms = isoToMs(String(p.date));
+          return ms >= win.start && ms <= win.end;
+        })
+        .map((p) => ({
+          ...p,
+          date: formatBucket(String(p.date), data.bucket),
+        })) ?? [],
+    [data, win],
   );
 
   // Stable color per artist by position in the full pick list.
@@ -296,7 +318,13 @@ export function ArtistTrends() {
         </div>
       </div>
 
-      <ArtistPicker selected={picks.map((p) => p.name)} onAdd={add} />
+      <ArtistPicker
+        selected={picks.map((p) => p.name)}
+        onAdd={add}
+        start={effStart}
+        end={effEnd}
+        bucket={bucketFor((committedWin.end - committedWin.start) / DAY_MS)}
+      />
 
       {picks.length > 0 && (
         <div className="flex flex-wrap gap-2">
@@ -339,7 +367,9 @@ export function ArtistTrends() {
       {error && <Text className="text-red-500">{error}</Text>}
 
       <div ref={chartRef}>
-        {categories.length > 0 && data && data.points.length > 0 ? (
+        {!data && !error && (picks.length > 0 || !seeded.current) ? (
+          <div className="h-80 animate-pulse rounded-tremor-default bg-gray-200 dark:bg-gray-700" />
+        ) : categories.length > 0 && data && data.points.length > 0 ? (
           <LineChart
             data={chartData}
             index="date"
@@ -421,16 +451,35 @@ function SortedTooltip({
 function ArtistPicker({
   selected,
   onAdd,
+  start,
+  end,
+  bucket,
 }: {
   selected: string[];
   onAdd: (name: string) => void;
+  start?: string;
+  end?: string;
+  bucket?: Bucket;
 }) {
   const [q, setQ] = useState("");
   const [results, setResults] = useState<string[]>([]);
+  const [suggestions, setSuggestions] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
 
-  // Debounced search.
+  // When open with no query, fetch top artists as suggestions.
+  useEffect(() => {
+    if (!open || q.trim()) return;
+    let cancelled = false;
+    fetchTopArtists({ start, end, limit: 20, bucket })
+      .then((a) => !cancelled && setSuggestions(a))
+      .catch(() => !cancelled && setSuggestions([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [open, q, start, end, bucket]);
+
+  // Debounced search when there's a query.
   useEffect(() => {
     const term = q.trim();
     if (!term) {
@@ -460,7 +509,9 @@ function ArtistPicker({
     return () => document.removeEventListener("mousedown", onClick);
   }, []);
 
-  const visible = results.filter((r) => !selected.includes(r));
+  const isSuggesting = !q.trim();
+  const candidates = isSuggesting ? suggestions : results;
+  const visible = candidates.filter((r) => !selected.includes(r));
 
   return (
     <div ref={boxRef} className="relative max-w-sm">
@@ -477,6 +528,11 @@ function ArtistPicker({
       />
       {open && visible.length > 0 && (
         <ul className="absolute z-10 mt-1 max-h-64 w-full overflow-auto rounded-tremor-small border border-tremor-border bg-tremor-background py-1 shadow-tremor-dropdown dark:border-dark-tremor-border dark:bg-dark-tremor-background">
+          {isSuggesting && (
+            <li className="px-3 py-1 text-tremor-label text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
+              Top artists in range
+            </li>
+          )}
           {visible.map((name) => (
             <li key={name}>
               <button

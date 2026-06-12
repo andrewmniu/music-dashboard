@@ -101,6 +101,9 @@ def artist_trends(
     artists: str | None = Query(
         None, description="comma-separated artists to plot (overrides top-N)"
     ),
+    bucket: str | None = Query(
+        None, description="force 'day'|'week'|'month' (else auto from span)"
+    ),
 ):
     """Per-artist play counts over time, bucketed by day/week/month to fit the range.
 
@@ -117,22 +120,26 @@ def artist_trends(
         if not names:
             return ArtistTrends(artists=[], bucket="month", dates=[], points=[])
 
-        # Bucket granularity from the effective span of the data being plotted.
-        if start and end:
-            span_days = (end - start).days + 1
+        # Bucket granularity: caller's override, else auto from the span.
+        if bucket in ("day", "week", "month"):
+            chosen = bucket
         else:
-            lo, hi = conn.execute(
-                f"""
-                SELECT (min(h.played_at) AT TIME ZONE '{LOCAL_TZ}')::date,
-                       (max(h.played_at) AT TIME ZONE '{LOCAL_TZ}')::date
-                FROM history h
-                JOIN tracks t ON t.id = h.track_id
-                {where}{' AND' if where else ' WHERE'} t.artist = ANY(%s)
-                """,
-                params + [names],
-            ).fetchone()
-            span_days = (hi - lo).days + 1 if lo and hi else 0
-        bucket = _bucket_for_span(span_days)
+            if start and end:
+                span_days = (end - start).days + 1
+            else:
+                lo, hi = conn.execute(
+                    f"""
+                    SELECT (min(h.played_at) AT TIME ZONE '{LOCAL_TZ}')::date,
+                           (max(h.played_at) AT TIME ZONE '{LOCAL_TZ}')::date
+                    FROM history h
+                    JOIN tracks t ON t.id = h.track_id
+                    {where}{' AND' if where else ' WHERE'} t.artist = ANY(%s)
+                    """,
+                    params + [names],
+                ).fetchone()
+                span_days = (hi - lo).days + 1 if lo and hi else 0
+            chosen = _bucket_for_span(span_days)
+        bucket = chosen
 
         rows = conn.execute(
             f"""
@@ -173,23 +180,40 @@ class ArtistList(BaseModel):
 def top_artists(
     start: date | None = Query(None, description="inclusive local start date"),
     end: date | None = Query(None, description="inclusive local end date"),
-    limit: int = Query(8, ge=1, le=20),
+    limit: int = Query(5, ge=1, le=20),
+    bucket: str | None = Query(None, description="time bucket for sup-norm ranking ('day'|'week'|'month')"),
 ):
-    """Top artists by play count in the range (names only, for seeding the chart)."""
+    """Top artists by peak bucket count (sup norm) in the range."""
     clauses, params = _date_filters(start, end)
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+
+    if bucket in ("day", "week", "month"):
+        chosen = bucket
+    else:
+        span_days = (end - start).days + 1 if start and end else 365
+        chosen = _bucket_for_span(span_days)
+
     with pool.connection() as conn:
         rows = conn.execute(
             f"""
-            SELECT t.artist
-            FROM history h
-            JOIN tracks t ON t.id = h.track_id
-            {where}{' AND' if where else ' WHERE'} t.artist IS NOT NULL
-            GROUP BY t.artist
-            ORDER BY count(*) DESC, t.artist
+            SELECT artist
+            FROM (
+                SELECT artist, MAX(plays) AS peak
+                FROM (
+                    SELECT t.artist,
+                           date_trunc(%s, h.played_at AT TIME ZONE '{LOCAL_TZ}')::date AS b,
+                           count(*) AS plays
+                    FROM history h
+                    JOIN tracks t ON t.id = h.track_id
+                    {where}{' AND' if where else ' WHERE'} t.artist IS NOT NULL
+                    GROUP BY t.artist, b
+                ) bucketed
+                GROUP BY artist
+            ) peaked
+            ORDER BY peak DESC, artist
             LIMIT %s
             """,
-            params + [limit],
+            [chosen] + params + [limit],
         ).fetchall()
     return ArtistList(artists=[a for (a,) in rows])
 
