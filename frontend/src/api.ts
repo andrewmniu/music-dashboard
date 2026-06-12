@@ -48,6 +48,53 @@ export async function fetchBounds(): Promise<Bounds> {
   return res.json();
 }
 
+export type Bucket = "day" | "week" | "month";
+
+export interface ArtistTrends {
+  artists: string[]; // series shown, ranked by total plays in range (desc)
+  bucket: Bucket;
+  dates: string[]; // continuous bucket-start dates (YYYY-MM-DD)
+  points: Array<Record<string, string | number>>; // { date, [artist]: plays }
+}
+
+export interface TrendsQuery {
+  start?: string; // YYYY-MM-DD (local)
+  end?: string; // YYYY-MM-DD (local)
+  limit?: number;
+  artists?: string[]; // explicit artists to plot (overrides top-N)
+}
+
+export async function fetchArtistTrends(
+  query: TrendsQuery = {},
+): Promise<ArtistTrends> {
+  const p = new URLSearchParams();
+  if (query.start) p.set("start", query.start);
+  if (query.end) p.set("end", query.end);
+  if (query.limit) p.set("limit", String(query.limit));
+  if (query.artists?.length) p.set("artists", query.artists.join(","));
+  const res = await fetch(`/api/artists/trends?${p.toString()}`);
+  if (!res.ok) throw new Error(`Failed to load artist trends (${res.status})`);
+  return res.json();
+}
+
+export async function fetchTopArtists(
+  query: { start?: string; end?: string; limit?: number } = {},
+): Promise<string[]> {
+  const p = new URLSearchParams();
+  if (query.start) p.set("start", query.start);
+  if (query.end) p.set("end", query.end);
+  if (query.limit) p.set("limit", String(query.limit));
+  const res = await fetch(`/api/artists/top?${p.toString()}`);
+  if (!res.ok) throw new Error(`Failed to load top artists (${res.status})`);
+  return (await res.json()).artists;
+}
+
+export async function searchArtists(q: string): Promise<string[]> {
+  const res = await fetch(`/api/artists/search?q=${encodeURIComponent(q)}`);
+  if (!res.ok) throw new Error(`Failed to search artists (${res.status})`);
+  return (await res.json()).artists;
+}
+
 /** Map track ids to thumbnail artwork URLs (null when none). */
 export async function fetchArtwork(
   ids: string[],
