@@ -37,6 +37,17 @@ export async function fetchHistory(query: HistoryQuery = {}): Promise<HistoryPag
   return res.json();
 }
 
+export interface Bounds {
+  earliest: string; // YYYY-MM-DD (local)
+  latest: string; // YYYY-MM-DD (local)
+}
+
+export async function fetchBounds(): Promise<Bounds> {
+  const res = await fetch("/api/history/bounds");
+  if (!res.ok) throw new Error(`Failed to load bounds (${res.status})`);
+  return res.json();
+}
+
 /** Map track ids to thumbnail artwork URLs (null when none). */
 export async function fetchArtwork(
   ids: string[],

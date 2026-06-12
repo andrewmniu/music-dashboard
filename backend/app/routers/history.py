@@ -84,3 +84,22 @@ def get_history(
     ]
     pages = max(1, (total + per_page - 1) // per_page)
     return HistoryPage(page=page, pages=pages, total=total, items=items)
+
+
+class Bounds(BaseModel):
+    earliest: date
+    latest: date
+
+
+@router.get("/history/bounds", response_model=Bounds)
+def history_bounds():
+    """Earliest and latest local play dates (for the date picker's range)."""
+    with pool.connection() as conn:
+        earliest, latest = conn.execute(
+            f"""
+            SELECT (min(played_at) AT TIME ZONE '{LOCAL_TZ}')::date,
+                   (max(played_at) AT TIME ZONE '{LOCAL_TZ}')::date
+            FROM history
+            """
+        ).fetchone()
+    return Bounds(earliest=earliest, latest=latest)

@@ -10,3 +10,42 @@ body {
   margin: 0;
   background: #f9fafb;
 }
+
+/* react-day-picker: tighten + theme to match Tremor (light + dark). */
+.rdp {
+  --rdp-accent-color: #3b82f6;
+  --rdp-background-color: #eff6ff;
+  margin: 0;
+}
+.rdp-caption_label {
+  font-weight: 600;
+}
+.rdp-caption_dropdowns select {
+  cursor: pointer;
+}
+
+@media (prefers-color-scheme: dark) {
+  body {
+    background: #030712;
+  }
+  .rdp {
+    --rdp-accent-color: #3b82f6;
+    --rdp-background-color: #1f2937;
+    color: #e5e7eb;
+  }
+  .rdp-day,
+  .rdp-caption_label,
+  .rdp-head_cell {
+    color: #e5e7eb;
+  }
+  .rdp-caption_dropdowns select {
+    color: #e5e7eb;
+    background-color: transparent;
+  }
+  .rdp-dropdown_icon {
+    fill: #e5e7eb;
+  }
+  .rdp-button:hover:not([disabled]):not(.rdp-day_selected) {
+    background-color: #1f2937;
+  }
+}

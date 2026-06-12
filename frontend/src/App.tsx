@@ -1,59 +1,99 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Button, Card, Flex, Text, Title } from "@tremor/react";
+import type { DateRange } from "react-day-picker";
 import {
-  Button,
-  Card,
-  DateRangePicker,
-  type DateRangePickerValue,
-  Flex,
-  Text,
-  TextInput,
-  Title,
-} from "@tremor/react";
-import { fetchArtwork, fetchHistory, type HistoryPage } from "./api";
+  fetchArtwork,
+  fetchBounds,
+  fetchHistory,
+  type HistoryPage,
+} from "./api";
 import { HistoryList } from "./components/HistoryList";
-import { toYMD } from "./lib/format";
+import { DateRangeFilter } from "./components/DateRangeFilter";
+import { parseYMD, toYMD } from "./lib/format";
 
-function useDebounced<T>(value: T, ms: number): T {
-  const [v, setV] = useState(value);
-  useEffect(() => {
-    const t = setTimeout(() => setV(value), ms);
-    return () => clearTimeout(t);
-  }, [value, ms]);
-  return v;
+function PageJump({
+  page,
+  pages,
+  disabled,
+  onJump,
+}: {
+  page: number;
+  pages: number;
+  disabled: boolean;
+  onJump: (p: number) => void;
+}) {
+  const [val, setVal] = useState(String(page));
+  useEffect(() => setVal(String(page)), [page]);
+
+  function commit() {
+    const n = Math.min(pages, Math.max(1, parseInt(val, 10) || 1));
+    onJump(n);
+    setVal(String(n));
+  }
+
+  return (
+    <div className="flex items-center gap-2 text-tremor-default text-tremor-content dark:text-dark-tremor-content">
+      <span>Page</span>
+      <input
+        type="number"
+        min={1}
+        max={pages}
+        value={val}
+        disabled={disabled}
+        onChange={(e) => setVal(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => e.key === "Enter" && commit()}
+        className="w-16 rounded-tremor-small border border-tremor-border bg-tremor-background px-2 py-1 text-center tabular-nums text-tremor-content-strong dark:border-dark-tremor-border dark:bg-dark-tremor-background dark:text-dark-tremor-content-strong"
+      />
+      <span>of {pages.toLocaleString()}</span>
+    </div>
+  );
 }
 
 export default function App() {
   const [page, setPage] = useState(1);
-  const [search, setSearch] = useState("");
-  const [range, setRange] = useState<DateRangePickerValue>({});
-  const debouncedSearch = useDebounced(search, 300);
+  const [range, setRange] = useState<DateRange | undefined>();
+  const [bounds, setBounds] = useState<{ earliest: Date; latest: Date } | null>(
+    null,
+  );
 
   const [data, setData] = useState<HistoryPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [artwork, setArtwork] = useState<Record<string, string | null>>({});
 
-  const start = range.from ? toYMD(range.from) : undefined;
-  const end = range.to ? toYMD(range.to) : undefined;
+  const today = useMemo(() => new Date(), []);
 
-  // Reset to page 1 whenever the filters change.
+  const start = range?.from ? toYMD(range.from) : undefined;
+  const end = range?.to ? toYMD(range.to) : undefined;
+
+  // Date bounds for the picker (earliest play .. today).
+  useEffect(() => {
+    fetchBounds()
+      .then((b) =>
+        setBounds({ earliest: parseYMD(b.earliest), latest: parseYMD(b.latest) }),
+      )
+      .catch(() => {});
+  }, []);
+
+  // Reset to page 1 when the date filter changes.
   useEffect(() => {
     setPage(1);
-  }, [debouncedSearch, start, end]);
+  }, [start, end]);
 
   // Load a page of history.
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    fetchHistory({ page, q: debouncedSearch || undefined, start, end })
+    fetchHistory({ page, start, end })
       .then((d) => !cancelled && setData(d))
       .catch((e) => !cancelled && setError(String(e)))
       .finally(() => !cancelled && setLoading(false));
     return () => {
       cancelled = true;
     };
-  }, [page, debouncedSearch, start, end]);
+  }, [page, start, end]);
 
   // Fill in artwork for any track ids we haven't fetched yet (best-effort).
   useEffect(() => {
@@ -72,53 +112,74 @@ export default function App() {
     <main className="mx-auto max-w-4xl p-6">
       <Title>Listening history</Title>
       <Text className="mb-4">
-        {data ? `${data.total.toLocaleString()} plays` : " "}
+        {data ? `${data.total.toLocaleString()} plays` : " "}
       </Text>
 
-      <Flex justifyContent="start" className="mb-4 gap-3">
-        <TextInput
-          placeholder="Search track, artist, or album…"
-          value={search}
-          onValueChange={setSearch}
-          className="max-w-xs"
-        />
-        <DateRangePicker
-          value={range}
-          onValueChange={setRange}
-          enableSelect={false}
-          className="max-w-xs"
-        />
+      <Flex justifyContent="start" className="mb-4">
+        {bounds && (
+          <DateRangeFilter
+            value={range}
+            onChange={setRange}
+            earliest={bounds.earliest}
+            latest={today}
+          />
+        )}
       </Flex>
 
       <Card>
         {error && <Text className="text-red-500">{error}</Text>}
         {data && data.items.length === 0 && !loading && (
           <Text className="py-8 text-center text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
-            No plays match your filters.
+            No plays in this range.
           </Text>
         )}
         {data && data.items.length > 0 && (
           <HistoryList plays={data.items} artwork={artwork} />
         )}
         {data && data.pages > 1 && (
-          <Flex justifyContent="between" alignItems="center" className="mt-4">
-            <Button
-              variant="secondary"
-              disabled={page <= 1 || loading}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-            >
-              Previous
-            </Button>
-            <Text>
-              Page {data.page.toLocaleString()} of {data.pages.toLocaleString()}
-            </Text>
-            <Button
-              variant="secondary"
-              disabled={page >= data.pages || loading}
-              onClick={() => setPage((p) => p + 1)}
-            >
-              Next
-            </Button>
+          <Flex justifyContent="between" alignItems="center" className="mt-4 gap-2">
+            <div className="flex gap-2">
+              <Button
+                size="xs"
+                variant="secondary"
+                disabled={page <= 1 || loading}
+                onClick={() => setPage(1)}
+              >
+                « First
+              </Button>
+              <Button
+                size="xs"
+                variant="secondary"
+                disabled={page <= 1 || loading}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                ‹ Prev
+              </Button>
+            </div>
+            <PageJump
+              page={page}
+              pages={data.pages}
+              disabled={loading}
+              onJump={setPage}
+            />
+            <div className="flex gap-2">
+              <Button
+                size="xs"
+                variant="secondary"
+                disabled={page >= data.pages || loading}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                Next ›
+              </Button>
+              <Button
+                size="xs"
+                variant="secondary"
+                disabled={page >= data.pages || loading}
+                onClick={() => setPage(data.pages)}
+              >
+                Last »
+              </Button>
+            </div>
           </Flex>
         )}
       </Card>
