@@ -7,3 +7,6 @@ dumps/
 state/
 .DS_Store
 **/.DS_Store
+
+# local-only project notes
+CLAUDE.md
