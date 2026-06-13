@@ -72,7 +72,7 @@ export async function fetchArtistTrends(
   if (query.start) p.set("start", query.start);
   if (query.end) p.set("end", query.end);
   if (query.limit) p.set("limit", String(query.limit));
-  if (query.artists?.length) p.set("artists", query.artists.join(","));
+  if (query.artists?.length) query.artists.forEach((a) => p.append("artists", a));
   if (query.bucket) p.set("bucket", query.bucket);
   const res = await fetch(`/api/artists/trends?${p.toString()}`);
   if (!res.ok) throw new Error(`Failed to load artist trends (${res.status})`);
