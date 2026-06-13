@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { LineChart, Text, Title } from "@tremor/react";
+import { Text, Title } from "@tremor/react";
+import {
+  CartesianGrid,
+  Line,
+  LineChart as RLineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import type { DateRange } from "react-day-picker";
 import {
   fetchArtistTrends,
@@ -18,7 +27,9 @@ import { DateRangeFilter } from "./DateRangeFilter";
 const DAY_MS = 86_400_000;
 const PRESETS: { label: string; days: number | null }[] = [
   { label: "3M", days: 90 },
+  { label: "6M", days: 183 },
   { label: "1Y", days: 365 },
+  { label: "2Y", days: 730 },
   { label: "5Y", days: 1825 },
   { label: "All", days: null }, // null = full data range
 ];
@@ -34,6 +45,8 @@ interface Window {
 interface Pick {
   name: string;
   visible: boolean;
+  removing?: boolean;          // chip + line are both exiting (× button)
+  lineState?: "entering" | "exiting"; // toggle fade animation phase
 }
 
 // Tremor chart colors, cycled across however many artists are selected.
@@ -95,7 +108,7 @@ export function ArtistTrends() {
   const todayMs = useMemo(() => Date.now(), []);
   const [dataMin, setDataMin] = useState(todayMs - 365 * 20 * DAY_MS);
   const [win, setWin] = useState<Window>({
-    start: todayMs - 365 * DAY_MS,
+    start: todayMs - 183 * DAY_MS,
     end: todayMs,
   });
   const [committedWin, setCommittedWin] = useState<Window>(win);
@@ -199,25 +212,156 @@ export function ArtistTrends() {
   const colorOf = (name: string) =>
     COLORS[picks.findIndex((p) => p.name === name) % COLORS.length];
 
-  const visible = picks.filter((p) => p.visible);
-  const categories = visible.map((p) => p.name);
-  const colors = visible.map((p) => colorOf(p.name));
+  // Fade lines in: when lineState="entering", a CSS @keyframes animation plays
+  // immediately on mount (no prior paint needed). After 320ms we clear the state
+  // so the normal opacity:1 rule takes over seamlessly.
+  const enteringKey = picks.filter((p) => p.lineState === "entering").map((p) => p.name).join(",");
+  useEffect(() => {
+    if (!enteringKey) return;
+    const id = setTimeout(() => {
+      setPicks((prev) => prev.map((p) => p.lineState === "entering" ? { ...p, lineState: undefined } : p));
+    }, 320);
+    return () => clearTimeout(id);
+  }, [enteringKey]);
+
+  // Fade lines out: after 310ms (longer than the 300ms CSS transition), remove
+  // the series from the DOM entirely.
+  const exitingKey = picks.filter((p) => p.lineState === "exiting").map((p) => p.name).join(",");
+  useEffect(() => {
+    if (!exitingKey) return;
+    const id = setTimeout(() => {
+      setPicks((prev) => prev.map((p) => p.lineState === "exiting" ? { ...p, lineState: undefined } : p));
+    }, 320);
+    return () => clearTimeout(id);
+  }, [exitingKey]);
+
+  // Names fully visible (no animation in progress) — used to filter tooltip.
+  const visibleNames = useMemo(
+    () => new Set(picks.filter((p) => p.visible && !p.lineState && !p.removing).map((p) => p.name)),
+    [picks],
+  );
+
+  // Y-axis upper bound: include entering artists (so axis starts stretching as
+  // the line fades in) but exclude exiting/removing (axis starts compressing as
+  // the line fades out). Add 10% headroom so the top tick sits above the lines.
+  const yMax = useMemo(() => {
+    const namesForAxis = new Set(
+      picks
+        .filter((p) => p.visible && p.lineState !== "exiting" && !p.removing)
+        .map((p) => p.name),
+    );
+    let max = 0;
+    for (const point of chartData) {
+      for (const name of namesForAxis) {
+        const v = Number(point[name] ?? 0);
+        if (v > max) max = v;
+      }
+    }
+    return max > 0 ? Math.ceil(max * 1.1) : "auto";
+  }, [chartData, picks]);
+
+  // Stable tick values computed from the target yMax so labels don't change
+  // on every animation frame (which causes the spaz effect).
+  const stableTicks = useMemo(() => {
+    if (yMax === "auto" || typeof yMax !== "number" || yMax <= 0) return undefined;
+    const roughStep = yMax / 4;
+    const magnitude = Math.pow(10, Math.floor(Math.log10(roughStep)));
+    const step = Math.ceil(roughStep / magnitude) * magnitude;
+    const ticks: number[] = [];
+    for (let t = 0; t <= yMax; t += step) ticks.push(Math.round(t));
+    if (ticks[ticks.length - 1] < yMax) ticks.push(Math.round(yMax));
+    return ticks;
+  }, [yMax]);
+
+  // Smoothly animate the Y-axis scale when yMax changes so existing lines
+  // ease up/down instead of jumping instantly.
+  // Tracks artists added from search whose data hasn't arrived yet. The <Line>
+  // is not mounted until data is ready, so the fade-in plays on the real path.
+  const awaitingDataRef = useRef<Set<string>>(new Set());
+
+  const [displayYMax, setDisplayYMax] = useState<number | "auto">("auto");
+  const displayYMaxRef = useRef<number | "auto">("auto");
+  const yMaxAnimRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (yMax === "auto") {
+      if (yMaxAnimRef.current !== null) cancelAnimationFrame(yMaxAnimRef.current);
+      displayYMaxRef.current = "auto";
+      setDisplayYMax("auto");
+      return;
+    }
+    const target = yMax as number;
+    const from = typeof displayYMaxRef.current === "number" ? displayYMaxRef.current : target;
+    if (yMaxAnimRef.current !== null) cancelAnimationFrame(yMaxAnimRef.current);
+    const DURATION = 300;
+    const t0 = performance.now();
+    function tick(now: number) {
+      const t = Math.min((now - t0) / DURATION, 1);
+      const eased = t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t;
+      const cur = from + (target - from) * eased;
+      displayYMaxRef.current = cur;
+      setDisplayYMax(cur);
+      if (t < 1) {
+        yMaxAnimRef.current = requestAnimationFrame(tick);
+      } else {
+        yMaxAnimRef.current = null;
+      }
+    }
+    yMaxAnimRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (yMaxAnimRef.current !== null) cancelAnimationFrame(yMaxAnimRef.current);
+    };
+  }, [yMax]);
 
   function toggle(name: string) {
-    setPicks((prev) =>
-      prev.map((p) => (p.name === name ? { ...p, visible: !p.visible } : p)),
-    );
+    setPicks((prev) => {
+      const pick = prev.find((p) => p.name === name);
+      if (!pick) return prev;
+      if (pick.visible) {
+        return prev.map((p) =>
+          p.name !== name ? p : { ...p, visible: false, lineState: "exiting" as const },
+        );
+      } else {
+        return prev.map((p) =>
+          p.name !== name ? p : { ...p, visible: true, lineState: "entering" as const },
+        );
+      }
+    });
   }
   function remove(name: string) {
-    setPicks((prev) => prev.filter((p) => p.name !== name));
+    // Mark for exit animation; delete the pick after the transition completes.
+    setPicks((prev) => prev.map((p) => (p.name === name ? { ...p, removing: true } : p)));
+    setTimeout(() => {
+      setPicks((prev) => prev.filter((p) => p.name !== name));
+    }, 320);
   }
   function add(name: string) {
-    setPicks((prev) =>
-      prev.some((p) => p.name === name)
-        ? prev
-        : [...prev, { name, visible: true }],
-    );
+    // If data is already available for this artist (e.g. it was fetched as part
+    // of the current seed), animate immediately. Otherwise, hold off mounting
+    // the <Line> until the fetch returns so the fade plays on the real path.
+    const hasData = data?.artists.includes(name) ?? false;
+    setPicks((prev) => {
+      if (prev.some((p) => p.name === name)) return prev;
+      if (hasData) return [...prev, { name, visible: true, lineState: "entering" as const }];
+      awaitingDataRef.current.add(name);
+      return [...prev, { name, visible: true }];
+    });
   }
+
+  // When a new fetch completes, start the enter animation for any artists that
+  // were added while their data was still in flight.
+  useEffect(() => {
+    if (!data || awaitingDataRef.current.size === 0) return;
+    const ready = data.artists.filter((a) => awaitingDataRef.current.has(a));
+    if (ready.length === 0) return;
+    ready.forEach((a) => awaitingDataRef.current.delete(a));
+    setPicks((prev) =>
+      prev.map((p) =>
+        ready.includes(p.name) && p.visible && !p.lineState && !p.removing
+          ? { ...p, lineState: "entering" as const }
+          : p,
+      ),
+    );
+  }, [data]);
 
   // Snap to a preset span ending today ("All" = whole data range).
   function applyPreset(days: number | null) {
@@ -329,37 +473,13 @@ export function ArtistTrends() {
       {picks.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {picks.map((p) => (
-            <span
+            <ChipItem
               key={p.name}
-              className={
-                "inline-flex items-center gap-1.5 rounded-tremor-full border px-2.5 py-1 text-tremor-default " +
-                (p.visible
-                  ? "border-tremor-border bg-tremor-background text-tremor-content-strong dark:border-dark-tremor-border dark:bg-dark-tremor-background dark:text-dark-tremor-content-strong"
-                  : "border-tremor-border bg-tremor-background text-tremor-content-subtle opacity-60 dark:border-dark-tremor-border dark:bg-dark-tremor-background dark:text-dark-tremor-content-subtle")
-              }
-            >
-              <button
-                onClick={() => toggle(p.name)}
-                className="inline-flex items-center gap-1.5"
-                title={p.visible ? "Click to hide line" : "Click to show line"}
-              >
-                <span
-                  className="h-2 w-2 shrink-0 rounded-full border"
-                  style={{
-                    backgroundColor: p.visible ? COLOR_HEX[colorOf(p.name)] : "transparent",
-                    borderColor: COLOR_HEX[colorOf(p.name)],
-                  }}
-                />
-                {p.name}
-              </button>
-              <button
-                onClick={() => remove(p.name)}
-                title="Remove artist"
-                className="text-tremor-content-subtle hover:text-tremor-content-strong dark:text-dark-tremor-content-subtle dark:hover:text-dark-tremor-content-strong"
-              >
-                ×
-              </button>
-            </span>
+              pick={p}
+              color={COLOR_HEX[colorOf(p.name)]}
+              onToggle={() => toggle(p.name)}
+              onRemove={() => remove(p.name)}
+            />
           ))}
         </div>
       )}
@@ -369,22 +489,72 @@ export function ArtistTrends() {
       <div ref={chartRef}>
         {!data && !error && (picks.length > 0 || !seeded.current) ? (
           <div className="h-80 animate-pulse rounded-tremor-default bg-gray-200 dark:bg-gray-700" />
-        ) : categories.length > 0 && data && data.points.length > 0 ? (
-          <LineChart
-            data={chartData}
-            index="date"
-            categories={categories}
-            colors={colors}
-            showLegend={false}
-            showAnimation={false}
-            curveType="monotone"
-            connectNulls
-            yAxisWidth={40}
-            className="h-80"
-            customTooltip={(props) => (
-              <SortedTooltip {...props} colorOf={colorOf} />
-            )}
-          />
+        ) : picks.length > 0 && data && data.points.length > 0 ? (
+          <>
+            <style>{
+              `@keyframes al-fadein{from{opacity:0}to{opacity:1}}` +
+              picks
+                .map((p, i) =>
+                  p.lineState === "entering"
+                    ? `.artist-line-${i}{animation:al-fadein 300ms ease forwards}`
+                    : `.artist-line-${i}{opacity:${p.visible && !p.lineState && !p.removing ? 1 : 0};transition:opacity 300ms ease}`
+                )
+                .join("")
+            }</style>
+            <ResponsiveContainer width="100%" height={320}>
+              <RLineChart data={chartData} margin={{ top: 4, right: 4, left: 0, bottom: 4 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(107,114,128,0.2)" vertical={false} />
+                <XAxis
+                  dataKey="date"
+                  tick={{ fontSize: 12, fill: "#6b7280" }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <YAxis
+                  width={40}
+                  tick={{ fontSize: 12, fill: "#6b7280" }}
+                  axisLine={false}
+                  tickLine={false}
+                  domain={[0, displayYMax]}
+                  allowDataOverflow
+                  ticks={
+                    stableTicks && typeof displayYMax === "number"
+                      ? stableTicks.filter((t) => t <= displayYMax + 0.5)
+                      : stableTicks
+                  }
+                />
+                <Tooltip
+                  content={({ active, payload, label }) => (
+                    <SortedTooltip
+                      active={active}
+                      payload={payload?.filter((p) => visibleNames.has(String(p.dataKey)))}
+                      label={String(label ?? "")}
+                      colorOf={colorOf}
+                    />
+                  )}
+                />
+                {picks
+                  .filter(
+                    (p) =>
+                      (p.visible || p.lineState || p.removing) &&
+                      !awaitingDataRef.current.has(p.name),
+                  )
+                  .map((p) => (
+                    <Line
+                      key={p.name}
+                      dataKey={p.name}
+                      stroke={COLOR_HEX[colorOf(p.name)]}
+                      strokeWidth={2}
+                      dot={false}
+                      type="monotone"
+                      connectNulls
+                      isAnimationActive={false}
+                      className={`artist-line-${picks.indexOf(p)}`}
+                    />
+                  ))}
+              </RLineChart>
+            </ResponsiveContainer>
+          </>
         ) : (
           <Text className="py-12 text-center text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
             {picks.length === 0
@@ -444,6 +614,65 @@ function SortedTooltip({
         })}
       </div>
     </div>
+  );
+}
+
+/** Animated chip for a picked artist. Fades + scales in on mount, out on remove. */
+function ChipItem({
+  pick,
+  color,
+  onToggle,
+  onRemove,
+}: {
+  pick: Pick;
+  color: string;
+  onToggle: () => void;
+  onRemove: () => void;
+}) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const id = requestAnimationFrame(() => setVisible(true));
+    return () => cancelAnimationFrame(id);
+  }, []);
+
+  const shown = visible && !pick.removing;
+
+  return (
+    <span
+      className={
+        "inline-flex items-center gap-1.5 rounded-tremor-full border px-2.5 py-1 text-tremor-default " +
+        "transition-all duration-150 ease-in-out " +
+        (pick.visible && !pick.removing
+          ? "border-tremor-border bg-tremor-background text-tremor-content-strong dark:border-dark-tremor-border dark:bg-dark-tremor-background dark:text-dark-tremor-content-strong"
+          : "border-tremor-border bg-tremor-background text-tremor-content-subtle opacity-60 dark:border-dark-tremor-border dark:bg-dark-tremor-background dark:text-dark-tremor-content-subtle")
+      }
+      style={{
+        opacity: shown ? (pick.visible ? 1 : 0.6) : 0,
+        transform: shown ? "scale(1)" : "scale(0.8)",
+      }}
+    >
+      <button
+        onClick={onToggle}
+        className="inline-flex items-center gap-1.5"
+        title={pick.visible ? "Click to hide line" : "Click to show line"}
+      >
+        <span
+          className="h-2 w-2 shrink-0 rounded-full border"
+          style={{
+            backgroundColor: pick.visible ? color : "transparent",
+            borderColor: color,
+          }}
+        />
+        {pick.name}
+      </button>
+      <button
+        onClick={onRemove}
+        title="Remove artist"
+        className="text-tremor-content-subtle hover:text-tremor-content-strong dark:text-dark-tremor-content-subtle dark:hover:text-dark-tremor-content-strong"
+      >
+        ×
+      </button>
+    </span>
   );
 }
 

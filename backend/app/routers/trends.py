@@ -98,8 +98,8 @@ def artist_trends(
     start: date | None = Query(None, description="inclusive local start date"),
     end: date | None = Query(None, description="inclusive local end date"),
     limit: int = Query(8, ge=1, le=20, description="top-N count when no artists given"),
-    artists: str | None = Query(
-        None, description="comma-separated artists to plot (overrides top-N)"
+    artists: list[str] | None = Query(
+        None, description="artists to plot (repeatable param; overrides top-N)"
     ),
     bucket: str | None = Query(
         None, description="force 'day'|'week'|'month' (else auto from span)"
@@ -111,7 +111,7 @@ def artist_trends(
     artists in the range. Shaped for a Tremor line chart: ``points`` is one row
     per bucket with an integer key per artist (0-filled).
     """
-    want = [a.strip() for a in artists.split(",") if a.strip()] if artists else None
+    want = [a.strip() for a in artists if a.strip()] if artists else None
     clauses, params = _date_filters(start, end)
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
 
