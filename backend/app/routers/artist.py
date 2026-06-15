@@ -31,6 +31,7 @@ class PrimePeriod(BaseModel):
 
 
 class NameCount(BaseModel):
+    spotify_id: str
     name: str
     plays: int
 
@@ -87,9 +88,9 @@ def artist_detail(name: str):
 
         track_rows = conn.execute(
             f"""
-            SELECT t.name, count(*) AS plays
+            SELECT t.spotify_id, t.name, count(*) AS plays
             {_FROM}{_WHERE}
-            GROUP BY t.name
+            GROUP BY t.spotify_id, t.name
             ORDER BY plays DESC LIMIT 10
             """,
             [name],
@@ -97,9 +98,9 @@ def artist_detail(name: str):
 
         album_rows = conn.execute(
             f"""
-            SELECT al.name, count(*) AS plays
+            SELECT al.spotify_id, al.name, count(*) AS plays
             {_FROM}{_WHERE}
-            GROUP BY al.name
+            GROUP BY al.spotify_id, al.name
             ORDER BY plays DESC LIMIT 5
             """,
             [name],
@@ -111,6 +112,6 @@ def artist_detail(name: str):
         first_play=PlayRef(played_at=first_row[0], track=first_row[1], album=first_row[2]),
         last_play=PlayRef(played_at=last_row[0], track=last_row[1], album=last_row[2]),
         prime=PrimePeriod(bucket_start=prime_row[0], plays=prime_row[1]),
-        top_tracks=[NameCount(name=n, plays=p) for n, p in track_rows],
-        top_albums=[NameCount(name=n, plays=p) for n, p in album_rows],
+        top_tracks=[NameCount(spotify_id=sid, name=n, plays=p) for sid, n, p in track_rows],
+        top_albums=[NameCount(spotify_id=sid, name=n, plays=p) for sid, n, p in album_rows],
     )

@@ -27,7 +27,12 @@ export function HistoryList({ plays, artwork }: Props) {
 
             <div className="min-w-0 flex-1">
               <div className="truncate font-medium text-tremor-content-strong dark:text-dark-tremor-content-strong">
-                {p.track.name ?? "—"}
+                <Link
+                  to={`/track/${p.track.id}`}
+                  className="hover:underline"
+                >
+                  {p.track.name ?? "—"}
+                </Link>
               </div>
               <div className="truncate text-sm text-tremor-content dark:text-dark-tremor-content">
                 {p.track.artist ? (
@@ -42,7 +47,14 @@ export function HistoryList({ plays, artwork }: Props) {
             </div>
 
             <div className="hidden min-w-0 flex-1 truncate text-sm text-tremor-content-subtle dark:text-dark-tremor-content-subtle md:block">
-              {p.track.album ?? "—"}
+              {p.track.album_id ? (
+                <Link
+                  to={`/album/${p.track.album_id}`}
+                  className="hover:underline hover:text-tremor-content dark:hover:text-dark-tremor-content"
+                >
+                  {p.track.album ?? "—"}
+                </Link>
+              ) : (p.track.album ?? "—")}
             </div>
 
             <div

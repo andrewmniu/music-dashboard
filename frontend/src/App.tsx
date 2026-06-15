@@ -20,6 +20,8 @@ import {
 import { HistoryList } from "./components/HistoryList";
 import { ArtistTrends } from "./components/ArtistTrends";
 import { ArtistDetail } from "./components/ArtistDetail";
+import { TrackDetail } from "./components/TrackDetail";
+import { AlbumDetail } from "./components/AlbumDetail";
 import { DateRangeFilter } from "./components/DateRangeFilter";
 import { parseYMD, toYMD } from "./lib/format";
 
@@ -65,6 +67,16 @@ function PageJump({
 function ArtistDetailRoute() {
   const { name } = useParams<{ name: string }>();
   return <ArtistDetail name={decodeURIComponent(name ?? "")} />;
+}
+
+function TrackDetailRoute() {
+  const { id } = useParams<{ id: string }>();
+  return <TrackDetail spotifyId={id ?? ""} />;
+}
+
+function AlbumDetailRoute() {
+  const { id } = useParams<{ id: string }>();
+  return <AlbumDetail spotifyId={id ?? ""} />;
 }
 
 function MainLayout() {
@@ -223,6 +235,8 @@ export default function App() {
   return (
     <Routes>
       <Route path="/artist/:name" element={<ArtistDetailRoute />} />
+      <Route path="/track/:id" element={<TrackDetailRoute />} />
+      <Route path="/album/:id" element={<AlbumDetailRoute />} />
       <Route path="*" element={<MainLayout />} />
     </Routes>
   );

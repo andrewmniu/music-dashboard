@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
 from .db import pool
-from .routers import artist, artwork, history, trends
+from .routers import album, artist, artwork, history, track, trends
 
 
 @asynccontextmanager
@@ -29,6 +29,8 @@ app.include_router(history.router, prefix="/api")
 app.include_router(artwork.router, prefix="/api")
 app.include_router(trends.router, prefix="/api")
 app.include_router(artist.router, prefix="/api")
+app.include_router(track.router, prefix="/api")
+app.include_router(album.router, prefix="/api")
 
 
 @app.get("/api/health")

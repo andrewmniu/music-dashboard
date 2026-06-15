@@ -1,31 +1,11 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Card, Text, Title } from "@tremor/react";
-import {
-  CartesianGrid,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import { fetchArtistDetail, fetchArtistTrends, type ArtistDetailData, type ArtistTrends } from "../api";
+import { LoadingList, parseISO, PlayHistoryChart, RankedRow, StatCard } from "./DetailPage";
 
 const monthFmt = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric" });
-const dateFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
-const axisMonthFmt = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric" });
-const axisDayFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
-
-function parseISO(s: string): Date {
-  const [y, m, d] = s.split("-").map(Number);
-  return new Date(y, m - 1, d);
-}
-
-function formatAxisBucket(iso: string, bucket: string): string {
-  const d = parseISO(iso);
-  return bucket === "month" ? axisMonthFmt.format(d) : axisDayFmt.format(d);
-}
+const dateFmt  = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
 
 export function ArtistDetail({ name }: { name: string }) {
   const navigate = useNavigate();
@@ -115,48 +95,12 @@ export function ArtistDetail({ name }: { name: string }) {
         <Title>Play history</Title>
         {!series && !error ? (
           <div className="mt-4 h-52 animate-pulse rounded bg-gray-200 dark:bg-gray-700" />
-        ) : series && series.points.length > 0 ? (
+        ) : series ? (
           <div className="mt-4">
-            <ResponsiveContainer width="100%" height={208}>
-              <LineChart data={series.points.map((p) => ({ ...p, _label: formatAxisBucket(String(p.date), series.bucket) }))}>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(107,114,128,0.2)" vertical={false} />
-                <XAxis
-                  dataKey="_label"
-                  tick={{ fontSize: 11, fill: "#6b7280" }}
-                  axisLine={false}
-                  tickLine={false}
-                  interval="preserveStartEnd"
-                />
-                <YAxis
-                  width={36}
-                  tick={{ fontSize: 11, fill: "#6b7280" }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <Tooltip
-                  content={({ active, payload, label }) => {
-                    if (!active || !payload?.length) return null;
-                    return (
-                      <div className="rounded-tremor-default border border-tremor-border bg-tremor-background p-2 text-tremor-default shadow-tremor-dropdown dark:border-dark-tremor-border dark:bg-dark-tremor-background">
-                        <div className="font-medium text-tremor-content-strong dark:text-dark-tremor-content-strong">{label}</div>
-                        <div className="text-tremor-content dark:text-dark-tremor-content">
-                          {(payload[0]?.value ?? 0).toLocaleString()} plays
-                        </div>
-                      </div>
-                    );
-                  }}
-                />
-                <Line
-                  dataKey={name}
-                  stroke="#3b82f6"
-                  strokeWidth={2}
-                  dot={false}
-                  type="monotone"
-                  connectNulls
-                  isAnimationActive={false}
-                />
-              </LineChart>
-            </ResponsiveContainer>
+            <PlayHistoryChart
+              series={series.points.map((p) => ({ date: String(p.date), plays: Number(p[name] ?? 0) }))}
+              bucket={series.bucket}
+            />
           </div>
         ) : null}
       </Card>
@@ -170,7 +114,7 @@ export function ArtistDetail({ name }: { name: string }) {
           ) : (
             <ol className="mt-3 space-y-1">
               {detail.top_tracks.map((t, i) => (
-                <TrackRow key={t.name} rank={i + 1} name={t.name} plays={t.plays} />
+                <RankedRow key={t.spotify_id} rank={i + 1} name={t.name} plays={t.plays} href={`/track/${t.spotify_id}`} />
               ))}
             </ol>
           )}
@@ -182,71 +126,12 @@ export function ArtistDetail({ name }: { name: string }) {
           ) : (
             <ol className="mt-3 space-y-1">
               {detail.top_albums.map((a, i) => (
-                <TrackRow key={a.name} rank={i + 1} name={a.name} plays={a.plays} />
+                <RankedRow key={a.spotify_id} rank={i + 1} name={a.name} plays={a.plays} href={`/album/${a.spotify_id}`} />
               ))}
             </ol>
           )}
         </Card>
       </div>
     </main>
-  );
-}
-
-function StatCard({
-  label,
-  value,
-  sub,
-  loading,
-}: {
-  label: string;
-  value: string;
-  sub: string;
-  loading: boolean;
-}) {
-  return (
-    <Card>
-      <Text className="text-tremor-content dark:text-dark-tremor-content">{label}</Text>
-      {loading ? (
-        <div className="mt-1 space-y-1">
-          <div className="h-5 w-32 animate-pulse rounded bg-gray-200 dark:bg-gray-700" />
-          <div className="h-4 w-40 animate-pulse rounded bg-gray-200 dark:bg-gray-700" />
-        </div>
-      ) : (
-        <>
-          <p className="mt-1 font-semibold text-tremor-content-strong dark:text-dark-tremor-content-strong">
-            {value}
-          </p>
-          <Text className="mt-0.5 truncate text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
-            {sub}
-          </Text>
-        </>
-      )}
-    </Card>
-  );
-}
-
-function TrackRow({ rank, name, plays }: { rank: number; name: string; plays: number }) {
-  return (
-    <li className="flex items-center gap-2 py-1">
-      <span className="w-5 shrink-0 text-right tabular-nums text-tremor-content-subtle dark:text-dark-tremor-content-subtle text-sm">
-        {rank}
-      </span>
-      <span className="min-w-0 flex-1 truncate text-sm text-tremor-content-strong dark:text-dark-tremor-content-strong">
-        {name}
-      </span>
-      <span className="shrink-0 tabular-nums text-sm text-tremor-content dark:text-dark-tremor-content">
-        {plays.toLocaleString()}
-      </span>
-    </li>
-  );
-}
-
-function LoadingList({ rows }: { rows: number }) {
-  return (
-    <div className="mt-3 space-y-2">
-      {Array.from({ length: rows }).map((_, i) => (
-        <div key={i} className="h-4 animate-pulse rounded bg-gray-200 dark:bg-gray-700" />
-      ))}
-    </div>
   );
 }
