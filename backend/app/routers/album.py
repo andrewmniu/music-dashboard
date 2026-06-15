@@ -46,7 +46,8 @@ class AlbumDetail(BaseModel):
     image_url: str | None
     release_date: date | None
     total_tracks: int
-    total_plays: int           # individual track plays, not album-listen count
+    total_plays: int           # individual track plays
+    album_listens: int         # coverage-based listen count (0 if N < 7)
     first_play: PlayRef
     last_play: PlayRef
     prime: PrimePeriod
@@ -57,11 +58,7 @@ class AlbumDetail(BaseModel):
 
 @router.get("/album/{spotify_id}", response_model=AlbumDetail)
 def album_detail(spotify_id: str):
-    """
-    Stats for a single album using individual track plays.
-    Album-listen counts (from the coverage-based algorithm) are deferred until
-    the counting pipeline is wired into the dashboard.
-    """
+    """Stats for a single album: track plays, coverage-based listen count, series."""
     with pool.connection() as conn:
         meta = conn.execute(
             """
@@ -152,6 +149,11 @@ def album_detail(spotify_id: str):
             [album_id],
         ).fetchall()
 
+        listen_count = conn.execute(
+            "SELECT count(*) FROM v2.album_listens WHERE album_id = %s AND user_id = 1",
+            [album_id],
+        ).fetchone()[0]
+
     return AlbumDetail(
         spotify_id=spotify_id,
         name=album_name,
@@ -160,6 +162,7 @@ def album_detail(spotify_id: str):
         release_date=release_date,
         total_tracks=total_tracks,
         total_plays=total,
+        album_listens=listen_count,
         first_play=PlayRef(played_at=first_row[0], track=first_row[1]),
         last_play=PlayRef(played_at=last_row[0], track=last_row[1]),
         prime=PrimePeriod(bucket_start=prime_row[0], plays=prime_row[1]),

@@ -22,6 +22,7 @@ import { ArtistTrends } from "./components/ArtistTrends";
 import { ArtistDetail } from "./components/ArtistDetail";
 import { TrackDetail } from "./components/TrackDetail";
 import { AlbumDetail } from "./components/AlbumDetail";
+import { Favorites } from "./components/Favorites";
 import { DateRangeFilter } from "./components/DateRangeFilter";
 import { parseYMD, toYMD } from "./lib/format";
 
@@ -82,7 +83,9 @@ function AlbumDetailRoute() {
 function MainLayout() {
   const location = useLocation();
   const navigate = useNavigate();
-  const tab = location.pathname === "/artists" ? "artists" : "history";
+  const tab = location.pathname === "/artists" ? "artists"
+            : location.pathname === "/favorites" ? "favorites"
+            : "history";
 
   const [page, setPage] = useState(1);
   const [range, setRange] = useState<DateRange | undefined>();
@@ -140,16 +143,17 @@ function MainLayout() {
       </Text>
 
       <TabGroup
-        index={tab === "history" ? 0 : 1}
-        onIndexChange={(i) => navigate(i === 0 ? "/history" : "/artists")}
+        index={tab === "history" ? 0 : tab === "artists" ? 1 : 2}
+        onIndexChange={(i) => navigate(i === 0 ? "/history" : i === 1 ? "/artists" : "/favorites")}
       >
         <TabList className="mb-4">
           <Tab>History</Tab>
           <Tab>Artists</Tab>
+          <Tab>Favorites</Tab>
         </TabList>
       </TabGroup>
 
-      {tab === "history" && (
+      {(tab === "history" || tab === "favorites") && (
         <Flex justifyContent="start" className="mb-4">
           {bounds && (
             <DateRangeFilter
@@ -167,6 +171,8 @@ function MainLayout() {
           <ArtistTrends />
         </Card>
       )}
+
+      {tab === "favorites" && <Favorites range={range} />}
 
       {tab === "history" && (
         <Card>

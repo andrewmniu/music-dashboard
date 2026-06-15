@@ -76,7 +76,16 @@ export function AlbumDetail({ spotifyId }: { spotifyId: string }) {
                   {detail.total_tracks > 0 ? ` · ${detail.total_tracks} tracks` : ""}
                 </Text>
               )}
-              <Text>{detail.total_plays.toLocaleString()} individual track plays</Text>
+              {detail.album_listens > 0 ? (
+                <Text>
+                  {detail.album_listens.toLocaleString()} full listens
+                  <span className="text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
+                    {" "}· {detail.total_plays.toLocaleString()} track plays
+                  </span>
+                </Text>
+              ) : (
+                <Text>{detail.total_plays.toLocaleString()} track plays</Text>
+              )}
             </>
           ) : (
             <div className="space-y-2">
