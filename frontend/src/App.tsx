@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   Button,
   Card,
@@ -19,6 +19,7 @@ import {
 } from "./api";
 import { HistoryList } from "./components/HistoryList";
 import { ArtistTrends } from "./components/ArtistTrends";
+import { ArtistDetail } from "./components/ArtistDetail";
 import { DateRangeFilter } from "./components/DateRangeFilter";
 import { parseYMD, toYMD } from "./lib/format";
 
@@ -61,27 +62,28 @@ function PageJump({
   );
 }
 
-export default function App() {
+function ArtistDetailRoute() {
+  const { name } = useParams<{ name: string }>();
+  return <ArtistDetail name={decodeURIComponent(name ?? "")} />;
+}
+
+function MainLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const tab = location.pathname === "/artists" ? "artists" : "history";
+
   const [page, setPage] = useState(1);
   const [range, setRange] = useState<DateRange | undefined>();
-  const [bounds, setBounds] = useState<{ earliest: Date; latest: Date } | null>(
-    null,
-  );
-
+  const [bounds, setBounds] = useState<{ earliest: Date; latest: Date } | null>(null);
   const [data, setData] = useState<HistoryPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [artwork, setArtwork] = useState<Record<string, string | null>>({});
 
   const today = useMemo(() => new Date(), []);
-
   const start = range?.from ? toYMD(range.from) : undefined;
   const end = range?.to ? toYMD(range.to) : undefined;
 
-  // Date bounds for the picker (earliest play .. today).
   useEffect(() => {
     fetchBounds()
       .then((b) =>
@@ -90,12 +92,10 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  // Reset to page 1 when the date filter changes.
   useEffect(() => {
     setPage(1);
   }, [start, end]);
 
-  // Load a page of history (only while the History tab is active).
   useEffect(() => {
     if (tab !== "history") return;
     let cancelled = false;
@@ -110,12 +110,9 @@ export default function App() {
     };
   }, [tab, page, start, end]);
 
-  // Fill in artwork for any track ids we haven't fetched yet (best-effort).
   useEffect(() => {
     if (!data) return;
-    const need = data.items
-      .map((p) => p.track.id)
-      .filter((id) => !(id in artwork));
+    const need = data.items.map((p) => p.track.id).filter((id) => !(id in artwork));
     if (need.length === 0) return;
     fetchArtwork(need)
       .then((map) => setArtwork((prev) => ({ ...prev, ...map })))
@@ -160,64 +157,73 @@ export default function App() {
       )}
 
       {tab === "history" && (
-      <Card>
-        {error && <Text className="text-red-500">{error}</Text>}
-        {data && data.items.length === 0 && !loading && (
-          <Text className="py-8 text-center text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
-            No plays in this range.
-          </Text>
-        )}
-        {data && data.items.length > 0 && (
-          <HistoryList plays={data.items} artwork={artwork} />
-        )}
-        {data && data.pages > 1 && (
-          <Flex justifyContent="between" alignItems="center" className="mt-4 gap-2">
-            <div className="flex gap-2">
-              <Button
-                size="xs"
-                variant="secondary"
-                disabled={page <= 1 || loading}
-                onClick={() => setPage(1)}
-              >
-                « First
-              </Button>
-              <Button
-                size="xs"
-                variant="secondary"
-                disabled={page <= 1 || loading}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-              >
-                ‹ Prev
-              </Button>
-            </div>
-            <PageJump
-              page={page}
-              pages={data.pages}
-              disabled={loading}
-              onJump={setPage}
-            />
-            <div className="flex gap-2">
-              <Button
-                size="xs"
-                variant="secondary"
-                disabled={page >= data.pages || loading}
-                onClick={() => setPage((p) => p + 1)}
-              >
-                Next ›
-              </Button>
-              <Button
-                size="xs"
-                variant="secondary"
-                disabled={page >= data.pages || loading}
-                onClick={() => setPage(data.pages)}
-              >
-                Last »
-              </Button>
-            </div>
-          </Flex>
-        )}
-      </Card>
+        <Card>
+          {error && <Text className="text-red-500">{error}</Text>}
+          {data && data.items.length === 0 && !loading && (
+            <Text className="py-8 text-center text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
+              No plays in this range.
+            </Text>
+          )}
+          {data && data.items.length > 0 && (
+            <HistoryList plays={data.items} artwork={artwork} />
+          )}
+          {data && data.pages > 1 && (
+            <Flex justifyContent="between" alignItems="center" className="mt-4 gap-2">
+              <div className="flex gap-2">
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={page <= 1 || loading}
+                  onClick={() => setPage(1)}
+                >
+                  « First
+                </Button>
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={page <= 1 || loading}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  ‹ Prev
+                </Button>
+              </div>
+              <PageJump
+                page={page}
+                pages={data.pages}
+                disabled={loading}
+                onJump={setPage}
+              />
+              <div className="flex gap-2">
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={page >= data.pages || loading}
+                  onClick={() => setPage((p) => p + 1)}
+                >
+                  Next ›
+                </Button>
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={page >= data.pages || loading}
+                  onClick={() => setPage(data.pages)}
+                >
+                  Last »
+                </Button>
+              </div>
+            </Flex>
+          )}
+        </Card>
       )}
     </main>
+  );
+}
+
+export default function App() {
+  return (
+    <Routes>
+      <Route path="/artist/:name" element={<ArtistDetailRoute />} />
+      <Route path="*" element={<MainLayout />} />
+    </Routes>
   );
 }

@@ -98,6 +98,22 @@ export async function searchArtists(q: string): Promise<string[]> {
   return (await res.json()).artists;
 }
 
+export interface ArtistDetailData {
+  name: string;
+  total_plays: number;
+  first_play: { played_at: string; track: string; album: string };
+  last_play: { played_at: string; track: string; album: string };
+  prime: { bucket_start: string; plays: number };
+  top_tracks: { name: string; plays: number }[];
+  top_albums: { name: string; plays: number }[];
+}
+
+export async function fetchArtistDetail(name: string): Promise<ArtistDetailData> {
+  const res = await fetch(`/api/artist/${encodeURIComponent(name)}`);
+  if (!res.ok) throw new Error(`Artist not found (${res.status})`);
+  return res.json();
+}
+
 /** Map track ids to thumbnail artwork URLs (null when none). */
 export async function fetchArtwork(
   ids: string[],

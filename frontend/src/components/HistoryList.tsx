@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import type { Play } from "../api";
 import { formatAbsolute, formatPlayedAt } from "../lib/format";
 
@@ -29,7 +30,14 @@ export function HistoryList({ plays, artwork }: Props) {
                 {p.track.name ?? "—"}
               </div>
               <div className="truncate text-sm text-tremor-content dark:text-dark-tremor-content">
-                {p.track.artist ?? "—"}
+                {p.track.artist ? (
+                  <Link
+                    to={`/artist/${encodeURIComponent(p.track.artist)}`}
+                    className="hover:text-tremor-content-strong hover:underline dark:hover:text-dark-tremor-content-strong"
+                  >
+                    {p.track.artist}
+                  </Link>
+                ) : "—"}
               </div>
             </div>
 

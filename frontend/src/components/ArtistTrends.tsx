@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { Text, Title } from "@tremor/react";
 import {
   CartesianGrid,
@@ -653,18 +654,23 @@ function ChipItem({
     >
       <button
         onClick={onToggle}
-        className="inline-flex items-center gap-1.5"
         title={pick.visible ? "Click to hide line" : "Click to show line"}
+        className="shrink-0"
       >
         <span
-          className="h-2 w-2 shrink-0 rounded-full border"
+          className="block h-2 w-2 rounded-full border"
           style={{
             backgroundColor: pick.visible ? color : "transparent",
             borderColor: color,
           }}
         />
-        {pick.name}
       </button>
+      <Link
+        to={`/artist/${encodeURIComponent(pick.name)}`}
+        className="hover:underline"
+      >
+        {pick.name}
+      </Link>
       <button
         onClick={onRemove}
         title="Remove artist"
