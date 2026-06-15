@@ -7,21 +7,6 @@ from ..db import pool
 
 router = APIRouter(tags=["trends"])
 
-LOCAL_TZ = "America/Los_Angeles"
-
-
-def _date_filters(start: date | None, end: date | None):
-    """Date-range WHERE clauses + params, shared by the trends queries."""
-    clauses: list[str] = []
-    params: list = []
-    if start:
-        clauses.append(f"h.played_at >= (%s::date) AT TIME ZONE '{LOCAL_TZ}'")
-        params.append(start)
-    if end:
-        clauses.append(f"h.played_at < ((%s::date) + 1) AT TIME ZONE '{LOCAL_TZ}'")
-        params.append(end)
-    return clauses, params
-
 
 def _bucket_for_span(days: int) -> str:
     """Pick a time-bucket granularity that keeps the x-axis readable.
@@ -55,6 +40,22 @@ def _bucket_seq(first: date, last: date, bucket: str) -> list[date]:
     return out
 
 
+def _day_filters(start: date | None, end: date | None):
+    """Date-range WHERE clauses on adp.day (already local Pacific date from matview).
+
+    Always includes user_id = 1 so the returned string is always a complete WHERE clause.
+    """
+    clauses = ["adp.user_id = 1"]
+    params: list = []
+    if start:
+        clauses.append("adp.day >= %s")
+        params.append(start)
+    if end:
+        clauses.append("adp.day <= %s")
+        params.append(end)
+    return "WHERE " + " AND ".join(clauses), params
+
+
 class ArtistTrends(BaseModel):
     artists: list[str]  # series shown, ranked by total plays in range (desc)
     bucket: str  # "day" | "week" | "month"
@@ -65,27 +66,26 @@ class ArtistTrends(BaseModel):
 def _resolve_artists(conn, where, params, artists, limit):
     """Either the caller's explicit artist list, or the top-N within range."""
     if artists:
-        # Keep only ones that actually exist, ranked by plays for stable order.
         rows = conn.execute(
             f"""
-            SELECT t.artist
-            FROM history h
-            JOIN tracks t ON t.id = h.track_id
-            {where}{' AND' if where else ' WHERE'} t.artist = ANY(%s)
-            GROUP BY t.artist
-            ORDER BY count(*) DESC, t.artist
+            SELECT ar.name
+            FROM v2.artist_daily_plays adp
+            JOIN v2.artists ar ON ar.id = adp.artist_id
+            {where} AND ar.name = ANY(%s)
+            GROUP BY ar.name
+            ORDER BY sum(adp.plays) DESC, ar.name
             """,
             params + [artists],
         ).fetchall()
         return [a for (a,) in rows]
     rows = conn.execute(
         f"""
-        SELECT t.artist
-        FROM history h
-        JOIN tracks t ON t.id = h.track_id
-        {where}{' AND' if where else ' WHERE'} t.artist IS NOT NULL
-        GROUP BY t.artist
-        ORDER BY count(*) DESC, t.artist
+        SELECT ar.name
+        FROM v2.artist_daily_plays adp
+        JOIN v2.artists ar ON ar.id = adp.artist_id
+        {where}
+        GROUP BY ar.name
+        ORDER BY sum(adp.plays) DESC, ar.name
         LIMIT %s
         """,
         params + [limit],
@@ -112,15 +112,13 @@ def artist_trends(
     per bucket with an integer key per artist (0-filled).
     """
     want = [a.strip() for a in artists if a.strip()] if artists else None
-    clauses, params = _date_filters(start, end)
-    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    where, params = _day_filters(start, end)
 
     with pool.connection() as conn:
         names = _resolve_artists(conn, where, params, want, limit)
         if not names:
             return ArtistTrends(artists=[], bucket="month", dates=[], points=[])
 
-        # Bucket granularity: caller's override, else auto from the span.
         if bucket in ("day", "week", "month"):
             chosen = bucket
         else:
@@ -129,11 +127,10 @@ def artist_trends(
             else:
                 lo, hi = conn.execute(
                     f"""
-                    SELECT (min(h.played_at) AT TIME ZONE '{LOCAL_TZ}')::date,
-                           (max(h.played_at) AT TIME ZONE '{LOCAL_TZ}')::date
-                    FROM history h
-                    JOIN tracks t ON t.id = h.track_id
-                    {where}{' AND' if where else ' WHERE'} t.artist = ANY(%s)
+                    SELECT min(adp.day), max(adp.day)
+                    FROM v2.artist_daily_plays adp
+                    JOIN v2.artists ar ON ar.id = adp.artist_id
+                    {where} AND ar.name = ANY(%s)
                     """,
                     params + [names],
                 ).fetchone()
@@ -143,12 +140,12 @@ def artist_trends(
 
         rows = conn.execute(
             f"""
-            SELECT date_trunc(%s, h.played_at AT TIME ZONE '{LOCAL_TZ}')::date AS b,
-                   t.artist,
-                   count(*) AS plays
-            FROM history h
-            JOIN tracks t ON t.id = h.track_id
-            {where}{' AND' if where else ' WHERE'} t.artist = ANY(%s)
+            SELECT date_trunc(%s, adp.day::timestamp)::date AS b,
+                   ar.name,
+                   sum(adp.plays) AS plays
+            FROM v2.artist_daily_plays adp
+            JOIN v2.artists ar ON ar.id = adp.artist_id
+            {where} AND ar.name = ANY(%s)
             GROUP BY 1, 2
             ORDER BY 1
             """,
@@ -184,8 +181,7 @@ def top_artists(
     bucket: str | None = Query(None, description="time bucket for sup-norm ranking ('day'|'week'|'month')"),
 ):
     """Top artists by peak bucket count (sup norm) in the range."""
-    clauses, params = _date_filters(start, end)
-    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    where, params = _day_filters(start, end)
 
     if bucket in ("day", "week", "month"):
         chosen = bucket
@@ -196,21 +192,21 @@ def top_artists(
     with pool.connection() as conn:
         rows = conn.execute(
             f"""
-            SELECT artist
+            SELECT ar.name
             FROM (
-                SELECT artist, MAX(plays) AS peak
+                SELECT artist_id, MAX(period_plays) AS peak
                 FROM (
-                    SELECT t.artist,
-                           date_trunc(%s, h.played_at AT TIME ZONE '{LOCAL_TZ}')::date AS b,
-                           count(*) AS plays
-                    FROM history h
-                    JOIN tracks t ON t.id = h.track_id
-                    {where}{' AND' if where else ' WHERE'} t.artist IS NOT NULL
-                    GROUP BY t.artist, b
+                    SELECT adp.artist_id,
+                           date_trunc(%s, adp.day::timestamp)::date AS b,
+                           sum(adp.plays) AS period_plays
+                    FROM v2.artist_daily_plays adp
+                    {where}
+                    GROUP BY adp.artist_id, b
                 ) bucketed
-                GROUP BY artist
+                GROUP BY artist_id
             ) peaked
-            ORDER BY peak DESC, artist
+            JOIN v2.artists ar ON ar.id = peaked.artist_id
+            ORDER BY peak DESC, ar.name
             LIMIT %s
             """,
             [chosen] + params + [limit],
@@ -227,12 +223,13 @@ def search_artists(
     with pool.connection() as conn:
         rows = conn.execute(
             """
-            SELECT t.artist
-            FROM history h
-            JOIN tracks t ON t.id = h.track_id
-            WHERE t.artist ILIKE %s
-            GROUP BY t.artist
-            ORDER BY count(*) DESC, t.artist
+            SELECT ar.name
+            FROM v2.artist_daily_plays adp
+            JOIN v2.artists ar ON ar.id = adp.artist_id
+            WHERE adp.user_id = 1
+              AND ar.name ILIKE %s
+            GROUP BY ar.name
+            ORDER BY sum(adp.plays) DESC, ar.name
             LIMIT %s
             """,
             [f"%{q}%", limit],

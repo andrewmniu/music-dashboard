@@ -9,6 +9,14 @@ router = APIRouter(tags=["history"])
 
 LOCAL_TZ = "America/Los_Angeles"
 
+_FROM = """
+FROM v2.history h
+JOIN v2.tracks t ON t.id = h.track_id
+JOIN v2.albums al ON al.id = t.album_id
+JOIN v2.track_artists ta ON ta.track_id = t.id AND ta.position = 0
+JOIN v2.artists ar ON ar.id = ta.artist_id
+"""
+
 
 class Track(BaseModel):
     id: str
@@ -31,7 +39,7 @@ class HistoryPage(BaseModel):
 
 def _filters(start: date | None, end: date | None, q: str | None):
     """Build a WHERE clause + params from the optional filters."""
-    clauses: list[str] = []
+    clauses = ["h.user_id = 1"]
     params: list = []
     if start:
         clauses.append(f"h.played_at >= (%s::date) AT TIME ZONE '{LOCAL_TZ}'")
@@ -40,11 +48,10 @@ def _filters(start: date | None, end: date | None, q: str | None):
         clauses.append(f"h.played_at < ((%s::date) + 1) AT TIME ZONE '{LOCAL_TZ}'")
         params.append(end)
     if q:
-        clauses.append("(t.name ILIKE %s OR t.artist ILIKE %s OR t.album ILIKE %s)")
+        clauses.append("(t.name ILIKE %s OR ar.name ILIKE %s OR al.name ILIKE %s)")
         like = f"%{q}%"
         params += [like, like, like]
-    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-    return where, params
+    return "WHERE " + " AND ".join(clauses), params
 
 
 @router.get("/history", response_model=HistoryPage)
@@ -60,15 +67,13 @@ def get_history(
     offset = (page - 1) * per_page
     with pool.connection() as conn:
         total = conn.execute(
-            f"SELECT count(*) FROM history h JOIN tracks t ON t.id = h.track_id{where}",
+            f"SELECT count(*) {_FROM}{where}",
             params,
         ).fetchone()[0]
         rows = conn.execute(
             f"""
-            SELECT h.played_at, t.id, t.name, t.album, t.artist
-            FROM history h
-            JOIN tracks t ON t.id = h.track_id
-            {where}
+            SELECT h.played_at, t.spotify_id, t.name, al.name, ar.name
+            {_FROM}{where}
             ORDER BY h.played_at DESC
             LIMIT %s OFFSET %s
             """,
@@ -99,7 +104,8 @@ def history_bounds():
             f"""
             SELECT (min(played_at) AT TIME ZONE '{LOCAL_TZ}')::date,
                    (max(played_at) AT TIME ZONE '{LOCAL_TZ}')::date
-            FROM history
+            FROM v2.history
+            WHERE user_id = 1
             """
         ).fetchone()
     return Bounds(earliest=earliest, latest=latest)
