@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { Card, Text, Title } from "@tremor/react";
 import { fetchTrackDetail, type TrackDetailData } from "../api";
 import { parseISO, PlayHistoryChart, StatCard } from "./DetailPage";
@@ -63,20 +63,20 @@ export function TrackDetail({ spotifyId }: { spotifyId: string }) {
               </h1>
               <Text className="truncate">
                 by{" "}
-                <a
-                  onClick={() => navigate(`/artist/${encodeURIComponent(detail.artist)}`)}
-                  className="cursor-pointer hover:underline"
+                <Link
+                  to={`/artist/${encodeURIComponent(detail.artist)}`}
+                  className="hover:underline"
                 >
                   {detail.artist}
-                </a>
+                </Link>
               </Text>
               <Text className="truncate text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
-                <a
-                  onClick={() => navigate(`/album/${detail.album_spotify_id}`)}
-                  className="cursor-pointer hover:underline"
+                <Link
+                  to={`/album/${detail.album_spotify_id}`}
+                  className="hover:underline"
                 >
                   {detail.album}
-                </a>
+                </Link>
               </Text>
               <Text>{detail.total_plays.toLocaleString()} plays all time</Text>
             </>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { Card, Text, Title } from "@tremor/react";
 import { fetchAlbumDetail, type AlbumDetailData } from "../api";
 import { LoadingList, parseISO, PlayHistoryChart, RankedRow, StatCard } from "./DetailPage";
@@ -63,12 +63,12 @@ export function AlbumDetail({ spotifyId }: { spotifyId: string }) {
               </h1>
               <Text className="truncate">
                 by{" "}
-                <a
-                  onClick={() => navigate(`/artist/${encodeURIComponent(detail.artist)}`)}
-                  className="cursor-pointer hover:underline"
+                <Link
+                  to={`/artist/${encodeURIComponent(detail.artist)}`}
+                  className="hover:underline"
                 >
                   {detail.artist}
-                </a>
+                </Link>
               </Text>
               {detail.release_date && (
                 <Text className="text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
