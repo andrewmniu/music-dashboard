@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   Button,
   Card,
@@ -61,7 +62,9 @@ function PageJump({
 }
 
 export default function App() {
-  const [tab, setTab] = useState<"history" | "artists">("history");
+  const location = useLocation();
+  const navigate = useNavigate();
+  const tab = location.pathname === "/artists" ? "artists" : "history";
   const [page, setPage] = useState(1);
   const [range, setRange] = useState<DateRange | undefined>();
   const [bounds, setBounds] = useState<{ earliest: Date; latest: Date } | null>(
@@ -129,7 +132,7 @@ export default function App() {
 
       <TabGroup
         index={tab === "history" ? 0 : 1}
-        onIndexChange={(i) => setTab(i === 0 ? "history" : "artists")}
+        onIndexChange={(i) => navigate(i === 0 ? "/history" : "/artists")}
       >
         <TabList className="mb-4">
           <Tab>History</Tab>
