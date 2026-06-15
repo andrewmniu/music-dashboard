@@ -10,3 +10,4 @@ state/
 
 # local-only project notes
 CLAUDE.md
+.claude/
