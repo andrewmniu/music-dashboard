@@ -19,9 +19,10 @@ JOIN v2.artists ar ON ar.id = ta.artist_id
 
 
 class Track(BaseModel):
-    id: str
+    id: str           # track spotify_id
     name: str | None
     album: str | None
+    album_id: str | None  # album spotify_id, for linking to album detail page
     artist: str | None
 
 
@@ -72,7 +73,7 @@ def get_history(
         ).fetchone()[0]
         rows = conn.execute(
             f"""
-            SELECT h.played_at, t.spotify_id, t.name, al.name, ar.name
+            SELECT h.played_at, t.spotify_id, t.name, al.name, al.spotify_id, ar.name
             {_FROM}{where}
             ORDER BY h.played_at DESC
             LIMIT %s OFFSET %s
@@ -83,9 +84,9 @@ def get_history(
     items = [
         Play(
             played_at=played_at,
-            track=Track(id=tid, name=name, album=album, artist=artist),
+            track=Track(id=tid, name=name, album=album, album_id=album_sid, artist=artist),
         )
-        for played_at, tid, name, album, artist in rows
+        for played_at, tid, name, album, album_sid, artist in rows
     ]
     pages = max(1, (total + per_page - 1) // per_page)
     return HistoryPage(page=page, pages=pages, total=total, items=items)

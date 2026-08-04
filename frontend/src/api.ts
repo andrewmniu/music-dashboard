@@ -1,7 +1,8 @@
 export interface Track {
-  id: string;
+  id: string;         // track spotify_id
   name: string | null;
   album: string | null;
+  album_id: string | null;  // album spotify_id
   artist: string | null;
 }
 
@@ -96,6 +97,110 @@ export async function searchArtists(q: string): Promise<string[]> {
   const res = await fetch(`/api/artists/search?q=${encodeURIComponent(q)}`);
   if (!res.ok) throw new Error(`Failed to search artists (${res.status})`);
   return (await res.json()).artists;
+}
+
+export interface NameCount {
+  spotify_id: string;
+  name: string;
+  plays: number;
+}
+
+export interface ArtistDetailData {
+  name: string;
+  total_plays: number;
+  first_play: { played_at: string; track: string; album: string };
+  last_play: { played_at: string; track: string; album: string };
+  prime: { bucket_start: string; plays: number };
+  top_tracks: NameCount[];
+  top_albums: NameCount[];
+}
+
+export async function fetchArtistDetail(name: string): Promise<ArtistDetailData> {
+  const res = await fetch(`/api/artist/${encodeURIComponent(name)}`);
+  if (!res.ok) throw new Error(`Artist not found (${res.status})`);
+  return res.json();
+}
+
+export interface SeriesPoint {
+  date: string;
+  plays: number;
+}
+
+export interface TrackDetailData {
+  spotify_id: string;
+  name: string;
+  artist: string;
+  album: string;
+  album_spotify_id: string;
+  album_image_url: string | null;
+  total_plays: number;
+  first_play: string;  // YYYY-MM-DD
+  last_play: string;
+  prime: { bucket_start: string; plays: number };
+  bucket: string;
+  series: SeriesPoint[];
+}
+
+export async function fetchTrackDetail(spotifyId: string): Promise<TrackDetailData> {
+  const res = await fetch(`/api/track/${encodeURIComponent(spotifyId)}`);
+  if (!res.ok) throw new Error(`Track not found (${res.status})`);
+  return res.json();
+}
+
+export interface AlbumTrack {
+  spotify_id: string;
+  name: string;
+  plays: number;
+}
+
+export interface AlbumDetailData {
+  spotify_id: string;
+  name: string;
+  artist: string;
+  image_url: string | null;
+  release_date: string | null;
+  total_tracks: number;
+  total_plays: number;
+  album_listens: number;  // coverage-based listen count
+  first_play: { played_at: string; track: string };
+  last_play: { played_at: string; track: string };
+  prime: { bucket_start: string; plays: number };
+  bucket: string;
+  series: SeriesPoint[];
+  tracks: AlbumTrack[];
+}
+
+export async function fetchAlbumDetail(spotifyId: string): Promise<AlbumDetailData> {
+  const res = await fetch(`/api/album/${encodeURIComponent(spotifyId)}`);
+  if (!res.ok) throw new Error(`Album not found (${res.status})`);
+  return res.json();
+}
+
+export interface FavoriteArtist { name: string; plays: number; }
+export interface FavoriteTrack {
+  spotify_id: string; name: string; artist: string;
+  album_image_url: string | null; plays: number;
+}
+export interface FavoriteAlbum {
+  spotify_id: string; name: string; artist: string;
+  image_url: string | null; listens: number; track_plays: number;
+}
+export interface FavoritesData {
+  top_artists: FavoriteArtist[];
+  top_tracks: FavoriteTrack[];
+  top_albums: FavoriteAlbum[];
+}
+
+export async function fetchFavorites(query: {
+  start?: string; end?: string; limit?: number;
+} = {}): Promise<FavoritesData> {
+  const p = new URLSearchParams();
+  if (query.start) p.set("start", query.start);
+  if (query.end)   p.set("end",   query.end);
+  if (query.limit) p.set("limit", String(query.limit));
+  const res = await fetch(`/api/favorites?${p.toString()}`);
+  if (!res.ok) throw new Error(`Failed to load favorites (${res.status})`);
+  return res.json();
 }
 
 /** Map track ids to thumbnail artwork URLs (null when none). */
