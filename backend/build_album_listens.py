@@ -16,10 +16,16 @@ Idempotent: truncates both tables before re-inserting.
 
 import os, sys
 from collections import defaultdict
-from dotenv import load_dotenv
 import psycopg
 
-load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+# Local dev reads backend/.env; on the VPS systemd supplies app.env via
+# EnvironmentFile and python-dotenv isn't installed there, so keep it optional.
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+except ModuleNotFoundError:
+    pass
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 COVER   = 0.6
