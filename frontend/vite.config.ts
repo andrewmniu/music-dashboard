@@ -5,9 +5,10 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({
   plugins: [react()],
   server: {
-    // Proxy API calls to the FastAPI backend during dev.
+    // Proxy API calls to the FastAPI backend during dev. Override the target
+    // with VITE_API_TARGET to point at a backend on another port.
     proxy: {
-      '/api': 'http://localhost:8000',
+      '/api': process.env.VITE_API_TARGET ?? 'http://localhost:8000',
     },
   },
 })
