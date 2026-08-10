@@ -43,10 +43,16 @@ def _filters(start: date | None, end: date | None, q: str | None):
     clauses = ["h.user_id = 1"]
     params: list = []
     if start:
-        clauses.append(f"h.played_at >= (%s::date) AT TIME ZONE '{LOCAL_TZ}'")
+        # The ::timestamp cast is load-bearing. Without it Postgres resolves
+        # `date AT TIME ZONE tz` by casting the date to timestamptz in the session
+        # zone (UTC) and converting *out* to local wall time -- so 2026-07-25 became
+        # a naive 2026-07-24 17:00, shifting the whole window ~14h early. Casting to
+        # timestamp first makes AT TIME ZONE read it as local midnight and return the
+        # timestamptz we actually want.
+        clauses.append(f"h.played_at >= (%s::date)::timestamp AT TIME ZONE '{LOCAL_TZ}'")
         params.append(start)
     if end:
-        clauses.append(f"h.played_at < ((%s::date) + 1) AT TIME ZONE '{LOCAL_TZ}'")
+        clauses.append(f"h.played_at < ((%s::date) + 1)::timestamp AT TIME ZONE '{LOCAL_TZ}'")
         params.append(end)
     if q:
         clauses.append("(t.name ILIKE %s OR ar.name ILIKE %s OR al.name ILIKE %s)")
