@@ -1,0 +1,28 @@
+[Unit]
+# FastAPI backend, deployed onto the same VPS as Postgres. The point is latency:
+# from a laptop over the SSH tunnel each query costs ~379ms (two Atlantic
+# round-trips), and endpoints issue 3-8 of them. On the box it's ~0.23ms.
+#
+# Bound to 127.0.0.1 deliberately -- the API has no authentication and would
+# expose the full listening history to anyone who reached it. Reach it through
+# an SSH tunnel until an access model (Tailscale / auth'd reverse proxy) is
+# decided. ufw should stay closed to 80/443 until then.
+Description=music-dashboard API (FastAPI)
+After=network-online.target postgresql.service
+Wants=network-online.target
+OnFailure=notify-failure@%n.service
+
+[Service]
+Type=simple
+User=andrew
+WorkingDirectory=/home/andrew/dashboard-api
+# app.env supplies DATABASE_URL (localhost:5432, no tunnel), SPOTIFY_* and
+# NTFY_TOPIC. frontend_origin keeps its default; Vite proxies /api server-side
+# in dev, so CORS isn't in play.
+EnvironmentFile=/home/andrew/music-dashboard/app.env
+ExecStart=/home/andrew/dashboard-api/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
