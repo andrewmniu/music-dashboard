@@ -56,9 +56,10 @@ class AlbumDetail(BaseModel):
     artist: str
     image_url: str | None
     release_date: date | None
-    total_tracks: int
+    total_tracks: int          # the standard edition's length (core_tracks),
+                               # so a deluxe reads as the album people mean
     total_plays: int           # individual track plays
-    album_listens: int         # coverage-based listen count (0 if N < 7)
+    album_listens: int         # coverage-based listen count (0 below 3 tracks)
     first_play: PlayRef
     last_play: PlayRef
     prime: PrimePeriod
@@ -79,7 +80,8 @@ def album_detail(spotify_id: str):
     with pool.connection() as conn:
         meta = conn.execute(
             """
-            SELECT al.id, al.name, ar.name, al.image_url, al.release_date, al.total_tracks
+            SELECT al.id, al.name, ar.name, al.image_url, al.release_date,
+                   coalesce(al.core_tracks, al.total_tracks)
             FROM v2.albums al
             JOIN v2.artists ar ON ar.id = al.artist_id
             WHERE al.spotify_id = %s
