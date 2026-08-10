@@ -13,7 +13,7 @@ import {
 } from "recharts";
 import { Text } from "@tremor/react";
 import type { SeriesPoint } from "../api";
-import { countLabel } from "../lib/format";
+import { countLabel, formatCount } from "../lib/format";
 
 // ── date formatters ──────────────────────────────────────────────────────────
 
@@ -108,7 +108,7 @@ export function RankedRow({
         ) : name}
       </span>
       <span className="shrink-0 tabular-nums text-sm text-tremor-content dark:text-dark-tremor-content">
-        {plays.toLocaleString()}
+        {formatCount(plays)}
       </span>
       {secondary !== undefined && (
         <span className="w-20 shrink-0 text-right tabular-nums text-xs text-tremor-content-subtle dark:text-dark-tremor-content-subtle">

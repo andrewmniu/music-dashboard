@@ -25,9 +25,21 @@ export function formatPlayedAt(iso: string, now: number = Date.now()): string {
   return formatAbsolute(iso);
 }
 
-/** "1 track play" / "52 track plays" — thousands-separated, singular-aware. */
-export function countLabel(n: number, noun: string): string {
-  return `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
+/**
+ * Group-separated count for display. Tolerates a missing value — an API/UI
+ * version skew can leave a count field undefined, and that should degrade to
+ * a dash rather than throw out of the render.
+ */
+export function formatCount(n: number | null | undefined): string {
+  return typeof n === "number" && Number.isFinite(n) ? n.toLocaleString() : "—";
+}
+
+/**
+ * "1 track play" / "52 track plays" — thousands-separated, singular-aware, and
+ * missing-tolerant on the same terms as formatCount ("— track plays").
+ */
+export function countLabel(n: number | null | undefined, noun: string): string {
+  return `${formatCount(n)} ${noun}${n === 1 ? "" : "s"}`;
 }
 
 /** Local YYYY-MM-DD (no timezone shift), for date-filter query params. */

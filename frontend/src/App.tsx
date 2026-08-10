@@ -24,7 +24,8 @@ import { TrackDetail } from "./components/TrackDetail";
 import { AlbumDetail } from "./components/AlbumDetail";
 import { Favorites } from "./components/Favorites";
 import { DateRangeFilter } from "./components/DateRangeFilter";
-import { parseYMD, toYMD } from "./lib/format";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { countLabel, formatCount, parseYMD, toYMD } from "./lib/format";
 
 function PageJump({
   page,
@@ -60,7 +61,7 @@ function PageJump({
         onKeyDown={(e) => e.key === "Enter" && commit()}
         className="w-16 rounded-tremor-small border border-tremor-border bg-tremor-background px-2 py-1 text-center tabular-nums text-tremor-content-strong dark:border-dark-tremor-border dark:bg-dark-tremor-background dark:text-dark-tremor-content-strong"
       />
-      <span>of {pages.toLocaleString()}</span>
+      <span>of {formatCount(pages)}</span>
     </div>
   );
 }
@@ -139,7 +140,7 @@ function MainLayout() {
     <main className="mx-auto max-w-4xl p-6">
       <Title>Listening dashboard</Title>
       <Text className="mb-4">
-        {tab === "history" && data ? `${data.total.toLocaleString()} plays` : " "}
+        {tab === "history" && data ? countLabel(data.total, "play") : " "}
       </Text>
 
       <TabGroup
@@ -240,10 +241,20 @@ function MainLayout() {
 export default function App() {
   return (
     <Routes>
-      <Route path="/artist/:name" element={<ArtistDetailRoute />} />
-      <Route path="/track/:id" element={<TrackDetailRoute />} />
-      <Route path="/album/:id" element={<AlbumDetailRoute />} />
-      <Route path="*" element={<MainLayout />} />
+      <Route
+        path="/artist/:name"
+        element={<ErrorBoundary><ArtistDetailRoute /></ErrorBoundary>}
+      />
+      <Route
+        path="/track/:id"
+        element={<ErrorBoundary><TrackDetailRoute /></ErrorBoundary>}
+      />
+      <Route
+        path="/album/:id"
+        element={<ErrorBoundary><AlbumDetailRoute /></ErrorBoundary>}
+      />
+      {/* Favorites renders counts too, so the catch-all needs the boundary. */}
+      <Route path="*" element={<ErrorBoundary><MainLayout /></ErrorBoundary>} />
     </Routes>
   );
 }

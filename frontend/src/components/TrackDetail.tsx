@@ -3,7 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { Card, Text, Title } from "@tremor/react";
 import { fetchTrackDetail, type TrackDetailData } from "../api";
 import { parseISO, PlayHistoryChart, StatCard } from "./DetailPage";
-import { countLabel } from "../lib/format";
+import { countLabel, formatCount } from "../lib/format";
 
 const dateFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
 const monthFmt = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric" });
@@ -81,7 +81,7 @@ export function TrackDetail({ spotifyId }: { spotifyId: string }) {
               </Text>
               {detail.album_total_listens > 0 ? (
                 <Text>
-                  On {detail.album_listens.toLocaleString()} of{" "}
+                  On {formatCount(detail.album_listens)} of{" "}
                   {countLabel(detail.album_total_listens, "album listen")}
                   <span className="text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
                     {" "}· {countLabel(detail.total_plays, "track play")}
@@ -117,7 +117,7 @@ export function TrackDetail({ spotifyId }: { spotifyId: string }) {
           label="Prime period"
           loading={!detail}
           value={detail ? monthFmt.format(parseISO(detail.prime.bucket_start)) : ""}
-          sub={detail ? `${detail.prime.plays.toLocaleString()} plays` : ""}
+          sub={detail ? countLabel(detail.prime.plays, "play") : ""}
         />
       </div>
 

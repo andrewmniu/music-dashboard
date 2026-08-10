@@ -96,7 +96,7 @@ export function ArtistDetail({ name }: { name: string }) {
           label="Prime period"
           loading={!detail}
           value={detail ? monthFmt.format(parseISO(detail.prime.bucket_start)) : ""}
-          sub={detail ? `${detail.prime.plays.toLocaleString()} plays` : ""}
+          sub={detail ? countLabel(detail.prime.plays, "play") : ""}
         />
       </div>
 

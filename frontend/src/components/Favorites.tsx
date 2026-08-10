@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { Card, Text, Title } from "@tremor/react";
 import type { DateRange } from "react-day-picker";
 import { fetchFavorites, type FavoritesData } from "../api";
-import { toYMD } from "../lib/format";
+import { countLabel, toYMD } from "../lib/format";
 import { LoadingList } from "./DetailPage";
 
 interface Props {
@@ -86,7 +86,7 @@ export function Favorites({ range }: Props) {
                 key={a.name}
                 rank={i + 1}
                 name={a.name}
-                meta={`${a.plays.toLocaleString()} plays`}
+                meta={countLabel(a.plays, "play")}
                 href={`/artist/${encodeURIComponent(a.name)}`}
               />
             ))}
@@ -108,7 +108,7 @@ export function Favorites({ range }: Props) {
                 thumb={t.album_image_url}
                 name={t.name}
                 sub={t.artist}
-                meta={`${t.plays.toLocaleString()} plays`}
+                meta={countLabel(t.plays, "play")}
                 href={`/track/${t.spotify_id}`}
               />
             ))}
@@ -133,7 +133,7 @@ export function Favorites({ range }: Props) {
                 thumb={a.image_url}
                 name={a.name}
                 sub={a.artist}
-                meta={`${a.listens.toLocaleString()} listens`}
+                meta={countLabel(a.listens, "listen")}
                 href={`/album/${a.spotify_id}`}
               />
             ))}
