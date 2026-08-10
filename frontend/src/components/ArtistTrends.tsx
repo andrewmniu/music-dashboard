@@ -195,7 +195,10 @@ export function ArtistTrends() {
 
   // Filter to the live zoom window for immediate viewport feedback on scroll;
   // committedWin data may cover a wider range while a new fetch is in flight.
-  const chartData = useMemo(
+  // Annotated because spreading a Record<> into an object literal drops the
+  // index signature, leaving TS with just `{ date: string }` — and the y-axis
+  // pass below indexes these points by artist name.
+  const chartData = useMemo<Record<string, string | number>[]>(
     () =>
       data?.points
         .filter((p) => {
@@ -580,39 +583,46 @@ function SortedTooltip({
   colorOf,
 }: {
   active?: boolean;
-  payload?: { dataKey?: string; name?: string; value?: number }[];
+  // Mirrors recharts' own tooltip payload, which is wider than it looks:
+  // dataKey and name can be numbers, and value can be an array.
+  payload?: Array<{
+    dataKey?: string | number;
+    name?: string | number;
+    value?: string | number | Array<string | number>;
+  }>;
   label?: string;
   colorOf: (name: string) => string;
 }) {
   if (!active || !payload?.length) return null;
   const rows = payload
-    .filter((p) => p.value != null)
-    .sort((a, b) => (b.value ?? 0) - (a.value ?? 0));
+    .map((p) => ({
+      name: String(p.dataKey ?? p.name ?? ""),
+      value: Number(p.value),
+    }))
+    .filter((r) => r.name !== "" && Number.isFinite(r.value))
+    .sort((a, b) => b.value - a.value);
   return (
     <div className="rounded-tremor-default border border-tremor-border bg-tremor-background p-2 text-tremor-default shadow-tremor-dropdown dark:border-dark-tremor-border dark:bg-dark-tremor-background">
       <div className="mb-1 border-b border-tremor-border pb-1 font-medium text-tremor-content-strong dark:border-dark-tremor-border dark:text-dark-tremor-content-strong">
         {label}
       </div>
       <div className="space-y-0.5">
-        {rows.map((r) => {
-          const name = (r.dataKey ?? r.name) as string;
-          return (
-            <div key={name} className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-1.5">
-                <span
-                  className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: COLOR_HEX[colorOf(name)] }}
-                />
-                <span className="text-tremor-content dark:text-dark-tremor-content">
-                  {name}
-                </span>
-              </div>
-              <span className="tabular-nums font-medium text-tremor-content-strong dark:text-dark-tremor-content-strong">
-                {r.value}
+        {rows.map((r) => (
+          <div key={r.name} className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-1.5">
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ backgroundColor: COLOR_HEX[colorOf(r.name)] }}
+              />
+              <span className="text-tremor-content dark:text-dark-tremor-content">
+                {r.name}
               </span>
             </div>
-          );
-        })}
+            <span className="tabular-nums font-medium text-tremor-content-strong dark:text-dark-tremor-content-strong">
+              {r.value.toLocaleString()}
+            </span>
+          </div>
+        ))}
       </div>
     </div>
   );
