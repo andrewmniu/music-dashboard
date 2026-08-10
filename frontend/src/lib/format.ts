@@ -25,6 +25,11 @@ export function formatPlayedAt(iso: string, now: number = Date.now()): string {
   return formatAbsolute(iso);
 }
 
+/** "1 track play" / "52 track plays" — thousands-separated, singular-aware. */
+export function countLabel(n: number, noun: string): string {
+  return `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
+}
+
 /** Local YYYY-MM-DD (no timezone shift), for date-filter query params. */
 export function toYMD(d: Date): string {
   const y = d.getFullYear();

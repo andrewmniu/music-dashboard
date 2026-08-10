@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { Card, Text, Title } from "@tremor/react";
 import { fetchArtistDetail, fetchArtistTrends, type ArtistDetailData, type ArtistTrends } from "../api";
 import { LoadingList, parseISO, PlayHistoryChart, RankedRow, StatCard } from "./DetailPage";
+import { countLabel } from "../lib/format";
 
 const monthFmt = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric" });
 const dateFmt  = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
@@ -58,7 +59,16 @@ export function ArtistDetail({ name }: { name: string }) {
             <h1 className="text-2xl font-semibold text-tremor-content-strong dark:text-dark-tremor-content-strong">
               {detail.name}
             </h1>
-            <Text>{detail.total_plays.toLocaleString()} plays all time</Text>
+            {detail.album_listens > 0 ? (
+              <Text>
+                {countLabel(detail.album_listens, "album listen")}
+                <span className="text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
+                  {" "}· {countLabel(detail.total_plays, "track play")}
+                </span>
+              </Text>
+            ) : (
+              <Text>{countLabel(detail.total_plays, "track play")}</Text>
+            )}
           </>
         ) : (
           <div className="space-y-2">
@@ -121,12 +131,22 @@ export function ArtistDetail({ name }: { name: string }) {
         </Card>
         <Card>
           <Title>Top albums</Title>
+          <Text className="text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
+            by full listens · track plays
+          </Text>
           {!detail ? (
             <LoadingList rows={4} />
           ) : (
             <ol className="mt-3 space-y-1">
               {detail.top_albums.map((a, i) => (
-                <RankedRow key={a.spotify_id} rank={i + 1} name={a.name} plays={a.plays} href={`/album/${a.spotify_id}`} />
+                <RankedRow
+                  key={a.spotify_id}
+                  rank={i + 1}
+                  name={a.name}
+                  plays={a.listens}
+                  secondary={countLabel(a.plays, "play")}
+                  href={`/album/${a.spotify_id}`}
+                />
               ))}
             </ol>
           )}

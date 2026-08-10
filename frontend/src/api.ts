@@ -105,14 +105,22 @@ export interface NameCount {
   plays: number;
 }
 
+export interface AlbumCount {
+  spotify_id: string;
+  name: string;
+  listens: number;  // coverage-based album-listen count
+  plays: number;    // raw individual track plays
+}
+
 export interface ArtistDetailData {
   name: string;
-  total_plays: number;
+  album_listens: number;  // coverage-based listens across this artist's albums
+  total_plays: number;    // individual track plays
   first_play: { played_at: string; track: string; album: string };
   last_play: { played_at: string; track: string; album: string };
   prime: { bucket_start: string; plays: number };
   top_tracks: NameCount[];
-  top_albums: NameCount[];
+  top_albums: AlbumCount[];  // ordered by listens desc, then plays desc
 }
 
 export async function fetchArtistDetail(name: string): Promise<ArtistDetailData> {
@@ -133,7 +141,9 @@ export interface TrackDetailData {
   album: string;
   album_spotify_id: string;
   album_image_url: string | null;
-  total_plays: number;
+  album_listens: number;        // full album listens that included this track
+  album_total_listens: number;  // full listens of the parent album, for context
+  total_plays: number;          // individual track plays
   first_play: string;  // YYYY-MM-DD
   last_play: string;
   prime: { bucket_start: string; plays: number };
@@ -153,6 +163,11 @@ export interface AlbumTrack {
   plays: number;
 }
 
+export interface ListenPoint {
+  date: string;
+  listens: number;
+}
+
 export interface AlbumDetailData {
   spotify_id: string;
   name: string;
@@ -168,6 +183,12 @@ export interface AlbumDetailData {
   bucket: string;
   series: SeriesPoint[];
   tracks: AlbumTrack[];
+  // Listen-based counterparts; null/empty when the album has no detected
+  // listens, in which case the UI falls back to the play stats.
+  first_listen: string | null;   // YYYY-MM-DD
+  last_listen: string | null;
+  listen_prime: { bucket_start: string; listens: number; plays: number } | null;
+  listen_series: ListenPoint[];  // aligned to `series` buckets, 0-filled
 }
 
 export async function fetchAlbumDetail(spotifyId: string): Promise<AlbumDetailData> {

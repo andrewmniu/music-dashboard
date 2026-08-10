@@ -13,6 +13,7 @@ import {
 } from "recharts";
 import { Text } from "@tremor/react";
 import type { SeriesPoint } from "../api";
+import { countLabel } from "../lib/format";
 
 // ── date formatters ──────────────────────────────────────────────────────────
 
@@ -86,11 +87,14 @@ export function RankedRow({
   rank,
   name,
   plays,
+  secondary,
   href,
 }: {
   rank: number;
   name: string;
   plays: number;
+  /** Optional smaller count shown after the primary one (e.g. track plays). */
+  secondary?: string;
   href?: string;
 }) {
   return (
@@ -106,6 +110,11 @@ export function RankedRow({
       <span className="shrink-0 tabular-nums text-sm text-tremor-content dark:text-dark-tremor-content">
         {plays.toLocaleString()}
       </span>
+      {secondary !== undefined && (
+        <span className="w-20 shrink-0 text-right tabular-nums text-xs text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
+          {secondary}
+        </span>
+      )}
     </li>
   );
 }
@@ -115,9 +124,12 @@ export function RankedRow({
 export function PlayHistoryChart({
   series,
   bucket,
+  unit = "play",
 }: {
   series: SeriesPoint[];
   bucket: string;
+  /** Singular noun for the tooltip count, e.g. "play" or "full listen". */
+  unit?: string;
 }) {
   if (series.length === 0) return null;
 
@@ -152,7 +164,7 @@ export function PlayHistoryChart({
                   {label}
                 </div>
                 <div className="text-tremor-content dark:text-dark-tremor-content">
-                  {(payload[0]?.value ?? 0).toLocaleString()} plays
+                  {countLabel(Number(payload[0]?.value ?? 0), unit)}
                 </div>
               </div>
             );

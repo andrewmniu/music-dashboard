@@ -28,6 +28,12 @@ class PrimePeriod(BaseModel):
     plays: int
 
 
+class ListenPrime(BaseModel):
+    bucket_start: date
+    listens: int
+    plays: int  # track plays in the same month, as secondary info
+
+
 class AlbumTrack(BaseModel):
     spotify_id: str
     name: str
@@ -37,6 +43,11 @@ class AlbumTrack(BaseModel):
 class SeriesPoint(BaseModel):
     date: date
     plays: int
+
+
+class ListenPoint(BaseModel):
+    date: date
+    listens: int
 
 
 class AlbumDetail(BaseModel):
@@ -54,6 +65,12 @@ class AlbumDetail(BaseModel):
     bucket: str
     series: list[SeriesPoint]
     tracks: list[AlbumTrack]   # ordered by play count desc
+    # Listen-based counterparts, all None/empty when the album has no detected
+    # listens (singles, sub-floor albums); the UI falls back to the play stats.
+    first_listen: date | None
+    last_listen: date | None
+    listen_prime: ListenPrime | None
+    listen_series: list[ListenPoint]  # aligned to `series` buckets, 0-filled
 
 
 @router.get("/album/{spotify_id}", response_model=AlbumDetail)
@@ -154,6 +171,65 @@ def album_detail(spotify_id: str):
             [album_id],
         ).fetchone()[0]
 
+        # ── Listen-based stats (the album-play algorithm's output) ────────────
+        first_listen = last_listen = listen_prime = None
+        listen_series: list[ListenPoint] = []
+
+        if listen_count > 0:
+            # A pass runs from the first to the last play of that listen, so
+            # "first" reads off started_at and "last" off ended_at.
+            first_listen, last_listen = conn.execute(
+                f"""
+                SELECT (min(started_at) AT TIME ZONE '{LOCAL_TZ}')::date,
+                       (max(ended_at)   AT TIME ZONE '{LOCAL_TZ}')::date
+                FROM v2.album_listens
+                WHERE album_id = %s AND user_id = 1
+                """,
+                [album_id],
+            ).fetchone()
+
+            prime_listen_row = conn.execute(
+                f"""
+                WITH top AS (
+                    SELECT date_trunc('month', started_at AT TIME ZONE '{LOCAL_TZ}')::date AS b,
+                           count(*) AS listens
+                    FROM v2.album_listens
+                    WHERE album_id = %s AND user_id = 1
+                    GROUP BY b ORDER BY listens DESC LIMIT 1
+                )
+                SELECT top.b, top.listens,
+                       (SELECT count(*)
+                        FROM v2.history h
+                        JOIN v2.tracks t ON t.id = h.track_id
+                        WHERE h.user_id = 1 AND t.album_id = %s
+                          AND date_trunc('month', h.played_at AT TIME ZONE '{LOCAL_TZ}')::date = top.b)
+                FROM top
+                """,
+                [album_id, album_id],
+            ).fetchone()
+            listen_prime = ListenPrime(
+                bucket_start=prime_listen_row[0],
+                listens=prime_listen_row[1],
+                plays=prime_listen_row[2],
+            )
+
+            # Bucketed on the same grain as the play series. Every listen starts
+            # on a play of this album, so its bucket is always present in
+            # series_rows — aligning to those buckets drops nothing and keeps
+            # both chart modes on an identical x-axis.
+            counts = dict(conn.execute(
+                f"""
+                SELECT date_trunc(%s, started_at AT TIME ZONE '{LOCAL_TZ}')::date AS b,
+                       count(*) AS listens
+                FROM v2.album_listens
+                WHERE album_id = %s AND user_id = 1
+                GROUP BY b
+                """,
+                [bucket, album_id],
+            ).fetchall())
+            listen_series = [ListenPoint(date=d, listens=counts.get(d, 0))
+                             for d, _ in series_rows]
+
     return AlbumDetail(
         spotify_id=spotify_id,
         name=album_name,
@@ -169,4 +245,8 @@ def album_detail(spotify_id: str):
         bucket=bucket,
         series=[SeriesPoint(date=d, plays=p) for d, p in series_rows],
         tracks=[AlbumTrack(spotify_id=sid, name=n, plays=p) for sid, n, p in track_rows],
+        first_listen=first_listen,
+        last_listen=last_listen,
+        listen_prime=listen_prime,
+        listen_series=listen_series,
     )

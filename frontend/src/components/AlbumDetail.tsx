@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { Card, Text, Title } from "@tremor/react";
 import { fetchAlbumDetail, type AlbumDetailData } from "../api";
 import { LoadingList, parseISO, PlayHistoryChart, RankedRow, StatCard } from "./DetailPage";
+import { countLabel } from "../lib/format";
 
 const dateFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
 const monthFmt = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric" });
@@ -11,14 +12,25 @@ export function AlbumDetail({ spotifyId }: { spotifyId: string }) {
   const navigate = useNavigate();
   const [detail, setDetail] = useState<AlbumDetailData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [mode, setMode] = useState<"listens" | "plays">("listens");
 
   useEffect(() => {
     setDetail(null);
     setError(null);
+    setMode("listens");
     fetchAlbumDetail(spotifyId)
       .then(setDetail)
       .catch((e) => setError(String(e)));
   }, [spotifyId]);
+
+  const hasListens = !!detail && detail.album_listens > 0;
+  // The chart takes SeriesPoint[]; map listen counts onto that shape.
+  const chartSeries =
+    !detail
+      ? []
+      : hasListens && mode === "listens"
+        ? detail.listen_series.map((p) => ({ date: p.date, plays: p.listens }))
+        : detail.series;
 
   if (error) {
     return (
@@ -78,13 +90,13 @@ export function AlbumDetail({ spotifyId }: { spotifyId: string }) {
               )}
               {detail.album_listens > 0 ? (
                 <Text>
-                  {detail.album_listens.toLocaleString()} full listens
+                  {countLabel(detail.album_listens, "full listen")}
                   <span className="text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
-                    {" "}· {detail.total_plays.toLocaleString()} track plays
+                    {" "}· {countLabel(detail.total_plays, "track play")}
                   </span>
                 </Text>
               ) : (
-                <Text>{detail.total_plays.toLocaleString()} track plays</Text>
+                <Text>{countLabel(detail.total_plays, "track play")}</Text>
               )}
             </>
           ) : (
@@ -97,36 +109,95 @@ export function AlbumDetail({ spotifyId }: { spotifyId: string }) {
         </div>
       </div>
 
-      {/* Stats row */}
+      {/* Stats row — listen-based when the album has detected listens, with the
+          track-play figure demoted to the sub-line; otherwise play-based. */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <StatCard
-          label="First played"
+          label={hasListens ? "First full listen" : "First played"}
           loading={!detail}
-          value={detail ? dateFmt.format(parseISO(detail.first_play.played_at)) : ""}
-          sub={detail ? detail.first_play.track : ""}
+          value={
+            !detail
+              ? ""
+              : dateFmt.format(parseISO(detail.first_listen ?? detail.first_play.played_at))
+          }
+          sub={
+            !detail
+              ? ""
+              : hasListens
+                ? `first track play ${dateFmt.format(parseISO(detail.first_play.played_at))}`
+                : detail.first_play.track
+          }
         />
         <StatCard
-          label="Last played"
+          label={hasListens ? "Last full listen" : "Last played"}
           loading={!detail}
-          value={detail ? dateFmt.format(parseISO(detail.last_play.played_at)) : ""}
-          sub={detail ? detail.last_play.track : ""}
+          value={
+            !detail
+              ? ""
+              : dateFmt.format(parseISO(detail.last_listen ?? detail.last_play.played_at))
+          }
+          sub={
+            !detail
+              ? ""
+              : hasListens
+                ? `last track play ${dateFmt.format(parseISO(detail.last_play.played_at))}`
+                : detail.last_play.track
+          }
         />
         <StatCard
           label="Prime period"
           loading={!detail}
-          value={detail ? monthFmt.format(parseISO(detail.prime.bucket_start)) : ""}
-          sub={detail ? `${detail.prime.plays.toLocaleString()} plays` : ""}
+          value={
+            !detail
+              ? ""
+              : monthFmt.format(
+                  parseISO(detail.listen_prime?.bucket_start ?? detail.prime.bucket_start),
+                )
+          }
+          sub={
+            !detail
+              ? ""
+              : detail.listen_prime
+                ? `${countLabel(detail.listen_prime.listens, "full listen")} · ${countLabel(detail.listen_prime.plays, "track play")}`
+                : countLabel(detail.prime.plays, "play")
+          }
         />
       </div>
 
-      {/* Play history chart */}
+      {/* Listening history — full listens by default, track plays on request.
+          Both modes share an x-axis, so toggling only changes the y values. */}
       <Card>
-        <Title>Play history</Title>
+        <div className="flex items-center justify-between gap-4">
+          <Title>Listening history</Title>
+          {hasListens && (
+            <div className="flex shrink-0 gap-1">
+              {(["listens", "plays"] as const).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => setMode(m)}
+                  aria-pressed={mode === m}
+                  className={
+                    "rounded-tremor-small border px-2 py-0.5 text-xs transition-colors " +
+                    (mode === m
+                      ? "border-tremor-brand bg-tremor-brand-faint text-tremor-brand dark:border-dark-tremor-brand dark:bg-dark-tremor-brand-faint dark:text-dark-tremor-brand"
+                      : "border-tremor-border text-tremor-content-subtle hover:text-tremor-content-strong dark:border-dark-tremor-border dark:text-dark-tremor-content-subtle dark:hover:text-dark-tremor-content-strong")
+                  }
+                >
+                  {m === "listens" ? "Full listens" : "Track plays"}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         {!detail ? (
           <div className="mt-4 h-52 animate-pulse rounded bg-gray-200 dark:bg-gray-700" />
-        ) : detail.series.length > 0 ? (
+        ) : chartSeries.length > 0 ? (
           <div className="mt-4">
-            <PlayHistoryChart series={detail.series} bucket={detail.bucket} />
+            <PlayHistoryChart
+              series={chartSeries}
+              bucket={detail.bucket}
+              unit={mode === "listens" ? "full listen" : "play"}
+            />
           </div>
         ) : (
           <Text className="mt-4">No play history available.</Text>

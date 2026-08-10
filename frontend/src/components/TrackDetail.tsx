@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { Card, Text, Title } from "@tremor/react";
 import { fetchTrackDetail, type TrackDetailData } from "../api";
 import { parseISO, PlayHistoryChart, StatCard } from "./DetailPage";
+import { countLabel } from "../lib/format";
 
 const dateFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
 const monthFmt = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric" });
@@ -78,7 +79,17 @@ export function TrackDetail({ spotifyId }: { spotifyId: string }) {
                   {detail.album}
                 </Link>
               </Text>
-              <Text>{detail.total_plays.toLocaleString()} plays all time</Text>
+              {detail.album_total_listens > 0 ? (
+                <Text>
+                  On {detail.album_listens.toLocaleString()} of{" "}
+                  {countLabel(detail.album_total_listens, "album listen")}
+                  <span className="text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
+                    {" "}· {countLabel(detail.total_plays, "track play")}
+                  </span>
+                </Text>
+              ) : (
+                <Text>{countLabel(detail.total_plays, "track play")}</Text>
+              )}
             </>
           ) : (
             <div className="space-y-2">
