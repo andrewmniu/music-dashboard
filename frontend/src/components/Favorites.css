@@ -1,0 +1,227 @@
+.favorites-page,
+.favorite-shelves {
+  display: grid;
+  gap: clamp(1.35rem, 3.5vw, 2.25rem);
+  min-width: 0;
+}
+
+.favorite-page-top {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1rem 1.5rem;
+}
+
+.favorite-overview-link {
+  display: inline-block;
+  margin-bottom: .55rem;
+}
+
+.favorite-shelf {
+  min-width: 0;
+  padding: clamp(1rem, 2.35vw, 1.6rem);
+  border: 1px solid var(--line);
+  border-radius: 1.125rem;
+  background: var(--panel);
+}
+
+.favorite-shelf-heading,
+.favorite-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .7rem;
+}
+
+.favorite-shelf-actions,
+.favorite-shelf-arrows {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+}
+
+.favorite-shelf-arrows .control {
+  width: 2.45rem;
+  padding: 0;
+  font-size: 1.45rem;
+  line-height: 1;
+}
+
+.favorite-see-all {
+  color: var(--accent);
+  font-size: .86rem;
+  font-weight: 720;
+  white-space: nowrap;
+  text-underline-offset: .2em;
+}
+
+.favorite-see-all:hover,
+.favorite-see-all:focus-visible {
+  text-decoration: underline;
+}
+
+.favorite-shelf-arrows {
+  margin-inline-start: .55rem;
+}
+
+.favorite-shelf-items {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: clamp(8.5rem, 43%, 11rem);
+  gap: .85rem;
+  margin-top: .85rem;
+  padding: .35rem;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: .35rem;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+@media (min-width: 768px) {
+  .favorite-shelf-items {
+    grid-auto-columns: clamp(10rem, 21%, 13.5rem);
+    gap: 1rem;
+  }
+}
+
+.favorite-tile {
+  min-width: 0;
+  scroll-snap-align: start;
+}
+
+.favorite-tile-link {
+  display: block;
+  min-width: 0;
+  border-radius: .75rem;
+}
+
+.favorite-tile-link:hover .favorite-name,
+.favorite-ranking-link:hover .favorite-name {
+  text-decoration: underline;
+  text-underline-offset: .17em;
+  text-decoration-color: var(--accent);
+}
+
+.favorite-tile-art {
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: .72rem;
+}
+
+.favorite-tile-caption {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: .5rem;
+  padding-top: .68rem;
+  padding-bottom: .45rem;
+}
+
+.favorite-rank {
+  color: var(--accent);
+  font-size: .79rem;
+  font-weight: 750;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+
+.favorite-tile-copy {
+  display: grid;
+  min-width: 0;
+  gap: .15rem;
+}
+
+.favorite-name,
+.favorite-detail {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.favorite-name {
+  font-size: .94rem;
+  font-weight: 720;
+  line-height: 1.35;
+}
+
+.favorite-detail {
+  color: var(--muted);
+  font-size: .78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.favorite-line-skeleton {
+  height: .9rem;
+  width: 72%;
+  margin: .8rem 0 .6rem;
+}
+
+.favorite-ranking {
+  display: grid;
+  gap: .85rem;
+}
+
+.favorite-ranking-list > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.favorite-ranking-link {
+  display: grid;
+  grid-template-columns: minmax(1.3rem, auto) auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: clamp(.5rem, 2vw, 1rem);
+  padding: .7rem clamp(.65rem, 2vw, 1.25rem);
+  border-radius: .75rem;
+}
+
+.favorite-ranking-art {
+  width: clamp(2.75rem, 12vw, 3.75rem);
+  aspect-ratio: 1;
+  border-radius: .4rem;
+}
+
+.favorite-tile-art.favorite-portrait,
+.favorite-ranking-art.favorite-portrait {
+  border-radius: 50%;
+}
+
+.favorite-ranking-count {
+  justify-self: end;
+  text-align: end;
+  font-size: clamp(.7rem, 2.4vw, .85rem);
+  font-weight: 670;
+  font-variant-numeric: tabular-nums;
+}
+
+.favorite-ranking-count .favorite-detail {
+  font-size: clamp(.65rem, 2.2vw, .78rem);
+  font-weight: 450;
+}
+
+.favorite-empty,
+.favorite-error {
+  padding: .9rem 1rem;
+  font-size: .9rem;
+  color: var(--muted);
+}
+
+.favorite-shelf .favorite-empty {
+  margin-top: .85rem;
+}
+
+.favorite-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .75rem;
+}
+
+@media (max-width: 767px) {
+  .favorite-shelf-arrows {
+    display: none;
+  }
+}

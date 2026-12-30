@@ -3,45 +3,23 @@
  * component unmounts the whole tree and the app white-screens.
  */
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
-import { Button, Card, Text, Title } from "@tremor/react";
+import { useLocation } from "react-router-dom";
+import { BackLink } from "./DetailPage";
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function ErrorFallback({ error }: { error: unknown }) {
-  const navigate = useNavigate();
-
+function ErrorFallback({ error, retry }: { error: unknown; retry: () => void }) {
   return (
-    <main className="mx-auto max-w-4xl p-6">
-      <button
-        onClick={() => navigate(-1)}
-        className="mb-4 text-sm text-tremor-content hover:text-tremor-content-strong dark:text-dark-tremor-content dark:hover:text-dark-tremor-content-strong"
-      >
-        ← Back
-      </button>
-
-      <Card>
-        <Title>Something went wrong</Title>
-        <Text className="mt-1 text-tremor-content dark:text-dark-tremor-content">
-          This page failed to render. Go back to keep browsing, or reload — if
-          the dashboard was deployed recently, a reload picks up the version
-          that matches the API.
-        </Text>
-        <pre className="mt-3 overflow-x-auto whitespace-pre-wrap rounded-tremor-small border border-tremor-border bg-tremor-background-subtle p-2 text-xs text-tremor-content dark:border-dark-tremor-border dark:bg-dark-tremor-background-subtle dark:text-dark-tremor-content">
-          {message(error)}
-        </pre>
-        <Button
-          size="xs"
-          variant="secondary"
-          className="mt-4"
-          onClick={() => window.location.reload()}
-        >
-          Reload page
-        </Button>
-      </Card>
-    </main>
+    <div className="min-w-0 space-y-5">
+      <BackLink fallback="/artists" />
+      <section className="surface min-w-0 p-5 sm:p-6" role="alert">
+        <h1 className="section-heading">Couldn’t open this page</h1>
+        <p className="quiet-text mt-2 break-words text-sm">{message(error)}</p>
+        <button type="button" className="control mt-4" onClick={retry}>Retry</button>
+      </section>
+    </div>
   );
 }
 
@@ -82,15 +60,15 @@ class ErrorBoundaryInner extends Component<InnerProps, State> {
 
   render() {
     if (this.state.error !== null) {
-      return <ErrorFallback error={this.state.error} />;
+      return <ErrorFallback error={this.state.error} retry={() => this.setState({ error: null })} />;
     }
     return this.props.children;
   }
 }
 
 export function ErrorBoundary({ children }: { children: ReactNode }) {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   return (
-    <ErrorBoundaryInner resetKey={pathname}>{children}</ErrorBoundaryInner>
+    <ErrorBoundaryInner resetKey={pathname + search}>{children}</ErrorBoundaryInner>
   );
 }

@@ -1,3 +1,15 @@
+import { cached, peek as peekJSON } from "./lib/cache";
+export { peekJSON };
+
+/** Shared read-through cache. Non-2xx responses never become successful entries. */
+export function getJSON<T>(url: string): Promise<T> {
+  return cached<T>(url, async () => {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Could not load data (${response.status})`);
+    return response.json();
+  });
+}
+
 export interface Track {
   id: string;         // track spotify_id
   name: string | null;
@@ -26,16 +38,18 @@ export interface HistoryQuery {
   q?: string;
 }
 
-export async function fetchHistory(query: HistoryQuery = {}): Promise<HistoryPage> {
+export function historyURL(query: HistoryQuery = {}) {
   const p = new URLSearchParams();
   p.set("page", String(query.page ?? 1));
   p.set("per_page", String(query.perPage ?? 50));
   if (query.start) p.set("start", query.start);
   if (query.end) p.set("end", query.end);
   if (query.q) p.set("q", query.q);
-  const res = await fetch(`/api/history?${p.toString()}`);
-  if (!res.ok) throw new Error(`Failed to load history (${res.status})`);
-  return res.json();
+  return `/api/history?${p.toString()}`;
+}
+
+export function fetchHistory(query: HistoryQuery = {}): Promise<HistoryPage> {
+  return getJSON(historyURL(query));
 }
 
 export interface Bounds {
@@ -44,15 +58,17 @@ export interface Bounds {
 }
 
 export async function fetchBounds(): Promise<Bounds> {
-  const res = await fetch("/api/history/bounds");
-  if (!res.ok) throw new Error(`Failed to load bounds (${res.status})`);
-  return res.json();
+  return getJSON("/api/history/bounds");
 }
 
 export type Bucket = "day" | "week" | "month";
 
-export interface ArtistTrends {
-  artists: string[]; // series shown, ranked by total plays in range (desc)
+export interface ArtistList {
+  artists: string[];
+  image_urls?: Record<string, string | null>;
+}
+
+export interface ArtistTrends extends ArtistList {
   bucket: Bucket;
   dates: string[]; // continuous bucket-start dates (YYYY-MM-DD)
   points: Array<Record<string, string | number>>; // { date, [artist]: plays }
@@ -66,46 +82,46 @@ export interface TrendsQuery {
   bucket?: Bucket; // force granularity (else auto from span)
 }
 
-export async function fetchArtistTrends(
+export function fetchArtistTrends(query: TrendsQuery = {}): Promise<ArtistTrends> {
+  return getJSON(artistTrendsURL(query));
+}
+
+export function artistTrendsURL(
   query: TrendsQuery = {},
-): Promise<ArtistTrends> {
+) {
   const p = new URLSearchParams();
   if (query.start) p.set("start", query.start);
   if (query.end) p.set("end", query.end);
   if (query.limit) p.set("limit", String(query.limit));
   if (query.artists?.length) query.artists.forEach((a) => p.append("artists", a));
   if (query.bucket) p.set("bucket", query.bucket);
-  const res = await fetch(`/api/artists/trends?${p.toString()}`);
-  if (!res.ok) throw new Error(`Failed to load artist trends (${res.status})`);
-  return res.json();
+  return `/api/artists/trends?${p.toString()}`;
 }
 
 export async function fetchTopArtists(
   query: { start?: string; end?: string; limit?: number; bucket?: Bucket } = {},
-): Promise<string[]> {
+): Promise<ArtistList> {
   const p = new URLSearchParams();
   if (query.start) p.set("start", query.start);
   if (query.end) p.set("end", query.end);
   if (query.limit) p.set("limit", String(query.limit));
   if (query.bucket) p.set("bucket", query.bucket);
-  const res = await fetch(`/api/artists/top?${p.toString()}`);
-  if (!res.ok) throw new Error(`Failed to load top artists (${res.status})`);
-  return (await res.json()).artists;
+  return getJSON(`/api/artists/top?${p.toString()}`);
 }
 
-export async function searchArtists(q: string): Promise<string[]> {
-  const res = await fetch(`/api/artists/search?q=${encodeURIComponent(q)}`);
-  if (!res.ok) throw new Error(`Failed to search artists (${res.status})`);
-  return (await res.json()).artists;
+export async function searchArtists(q: string): Promise<ArtistList> {
+  return getJSON(`/api/artists/search?q=${encodeURIComponent(q)}`);
 }
 
 export interface NameCount {
+  album_image_url?: string | null;
   spotify_id: string;
   name: string;
   plays: number;
 }
 
 export interface AlbumCount {
+  image_url?: string | null;
   spotify_id: string;
   name: string;
   listens: number;  // coverage-based album-listen count
@@ -113,6 +129,7 @@ export interface AlbumCount {
 }
 
 export interface ArtistDetailData {
+  image_url?: string | null;
   name: string;
   album_listens: number;  // coverage-based listens across this artist's albums
   total_plays: number;    // individual track plays
@@ -124,9 +141,7 @@ export interface ArtistDetailData {
 }
 
 export async function fetchArtistDetail(name: string): Promise<ArtistDetailData> {
-  const res = await fetch(`/api/artist/${encodeURIComponent(name)}`);
-  if (!res.ok) throw new Error(`Artist not found (${res.status})`);
-  return res.json();
+  return getJSON(`/api/artist/${encodeURIComponent(name)}`);
 }
 
 export interface SeriesPoint {
@@ -152,9 +167,7 @@ export interface TrackDetailData {
 }
 
 export async function fetchTrackDetail(spotifyId: string): Promise<TrackDetailData> {
-  const res = await fetch(`/api/track/${encodeURIComponent(spotifyId)}`);
-  if (!res.ok) throw new Error(`Track not found (${res.status})`);
-  return res.json();
+  return getJSON(`/api/track/${encodeURIComponent(spotifyId)}`);
 }
 
 export interface AlbumTrack {
@@ -192,12 +205,10 @@ export interface AlbumDetailData {
 }
 
 export async function fetchAlbumDetail(spotifyId: string): Promise<AlbumDetailData> {
-  const res = await fetch(`/api/album/${encodeURIComponent(spotifyId)}`);
-  if (!res.ok) throw new Error(`Album not found (${res.status})`);
-  return res.json();
+  return getJSON(`/api/album/${encodeURIComponent(spotifyId)}`);
 }
 
-export interface FavoriteArtist { name: string; plays: number; }
+export interface FavoriteArtist { name: string; plays: number; image_url?: string | null; }
 export interface FavoriteTrack {
   spotify_id: string; name: string; artist: string;
   album_image_url: string | null; plays: number;
@@ -219,9 +230,7 @@ export async function fetchFavorites(query: {
   if (query.start) p.set("start", query.start);
   if (query.end)   p.set("end",   query.end);
   if (query.limit) p.set("limit", String(query.limit));
-  const res = await fetch(`/api/favorites?${p.toString()}`);
-  if (!res.ok) throw new Error(`Failed to load favorites (${res.status})`);
-  return res.json();
+  return getJSON(`/api/favorites?${p.toString()}`);
 }
 
 /** Map track ids to thumbnail artwork URLs (null when none). */
@@ -229,7 +238,47 @@ export async function fetchArtwork(
   ids: string[],
 ): Promise<Record<string, string | null>> {
   if (ids.length === 0) return {};
-  const res = await fetch(`/api/artwork?ids=${ids.join(",")}`);
-  if (!res.ok) throw new Error(`Failed to load artwork (${res.status})`);
-  return res.json();
+  return getJSON(`/api/artwork?ids=${ids.join(",")}`);
+}
+
+export interface AlbumTrendItem {
+  spotify_id: string;
+  name: string;
+  artist: string;
+  image_url: string | null;
+}
+
+export interface AlbumTrends {
+  albums: AlbumTrendItem[];
+  bucket: Bucket;
+  dates: string[];
+  points: Array<{ date: string; counts: Record<string, number> }>;
+}
+
+type AlbumTrendsQuery = Omit<TrendsQuery, "artists"> & { albums?: string[] };
+
+function albumQuery(query: AlbumTrendsQuery) {
+  const params = new URLSearchParams();
+  if (query.start) params.set("start", query.start);
+  if (query.end) params.set("end", query.end);
+  if (query.limit) params.set("limit", String(query.limit));
+  query.albums?.forEach((id) => params.append("albums", id));
+  if (query.bucket) params.set("bucket", query.bucket);
+  return params;
+}
+
+export function albumTrendsURL(query: AlbumTrendsQuery = {}) {
+  return `/api/albums/trends?${albumQuery(query)}`;
+}
+
+export async function fetchTopAlbums(query: Omit<AlbumTrendsQuery, "albums"> = {}) {
+  const result = await getJSON<{ albums: AlbumTrendItem[] }>(`/api/albums/top?${albumQuery(query)}`);
+  return result.albums;
+}
+
+export async function searchAlbums(q: string, range: Pick<AlbumTrendsQuery, "start" | "end"> = {}) {
+  const params = albumQuery(range);
+  params.set("q", q);
+  const result = await getJSON<{ albums: AlbumTrendItem[] }>(`/api/albums/search?${params}`);
+  return result.albums;
 }

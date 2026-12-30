@@ -1,8 +1,9 @@
 from datetime import date, timedelta
 
-from fastapi import APIRouter, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
 
+from ..artist_images import artist_image_urls
 from ..db import pool
 
 router = APIRouter(tags=["trends"])
@@ -58,6 +59,7 @@ def _day_filters(start: date | None, end: date | None):
 
 class ArtistTrends(BaseModel):
     artists: list[str]  # series shown, ranked by total plays in range (desc)
+    image_urls: dict[str, str] = Field(default_factory=dict)
     bucket: str  # "day" | "week" | "month"
     dates: list[str]  # continuous bucket-start dates (YYYY-MM-DD)
     points: list[dict]  # [{ "date": "2024-01-01", "<artist>": <plays>, ... }]
@@ -151,6 +153,7 @@ def artist_trends(
             """,
             [bucket] + params + [names],
         ).fetchall()
+        images = artist_image_urls(conn, names)
 
     by_bucket: dict[date, dict[str, int]] = {}
     for b, artist, plays in rows:
@@ -166,11 +169,12 @@ def artist_trends(
         }
         for d in seq
     ]
-    return ArtistTrends(artists=names, bucket=bucket, dates=dates, points=points)
+    return ArtistTrends(artists=names, image_urls=images, bucket=bucket, dates=dates, points=points)
 
 
 class ArtistList(BaseModel):
     artists: list[str]
+    image_urls: dict[str, str]
 
 
 @router.get("/artists/top", response_model=ArtistList)
@@ -211,7 +215,9 @@ def top_artists(
             """,
             [chosen] + params + [limit],
         ).fetchall()
-    return ArtistList(artists=[a for (a,) in rows])
+        names = [name for (name,) in rows]
+        images = artist_image_urls(conn, names)
+    return ArtistList(artists=names, image_urls=images)
 
 
 @router.get("/artists/search", response_model=ArtistList)
@@ -234,4 +240,212 @@ def search_artists(
             """,
             [f"%{q}%", limit],
         ).fetchall()
-    return ArtistList(artists=[a for (a,) in rows])
+        names = [name for (name,) in rows]
+        images = artist_image_urls(conn, names)
+    return ArtistList(artists=names, image_urls=images)
+
+
+# Keep the filter on the timestamptz so Postgres can use the started_at index.
+# Convert each boundary independently for Pacific daylight-saving changes.
+_ALBUM_DAY = "(al.started_at AT TIME ZONE 'America/Los_Angeles')"
+
+
+def _album_filters(start: date | None, end: date | None) -> tuple[str, list[date]]:
+    if start and end and start > end:
+        raise HTTPException(422, "start must be on or before end")
+    clauses = ["al.user_id = 1"]
+    params: list[date] = []
+    if start:
+        clauses.append(
+            "al.started_at >= %s::date::timestamp AT TIME ZONE 'America/Los_Angeles'"
+        )
+        params.append(start)
+    if end:
+        clauses.append(
+            "al.started_at < (%s::date + 1)::timestamp AT TIME ZONE 'America/Los_Angeles'"
+        )
+        params.append(end)
+    return " AND ".join(clauses), params
+
+
+def _bucket_start(day: date, bucket: str) -> date:
+    if bucket == "month":
+        return day.replace(day=1)
+    if bucket == "week":
+        return day - timedelta(days=day.weekday())
+    return day
+
+
+class AlbumTrendItem(BaseModel):
+    spotify_id: str
+    name: str
+    artist: str
+    image_url: str | None
+
+
+class AlbumTrendPoint(BaseModel):
+    date: str
+    counts: dict[str, int]
+
+
+class AlbumList(BaseModel):
+    albums: list[AlbumTrendItem]
+
+
+class AlbumTrends(AlbumList):
+    bucket: str
+    dates: list[str]
+    points: list[AlbumTrendPoint]
+
+
+def _album_items(rows) -> list[AlbumTrendItem]:
+    return [
+        AlbumTrendItem(spotify_id=spotify_id, name=name, artist=artist, image_url=image_url)
+        for spotify_id, name, artist, image_url in rows
+    ]
+
+
+def _album_peak_ranking(conn, where, params, bucket, limit) -> list[AlbumTrendItem]:
+    rows = conn.execute(
+        f"""
+        WITH bucketed AS (
+            SELECT al.album_id,
+                   date_trunc(%s, {_ALBUM_DAY})::date AS bucket_start,
+                   count(*) AS listens
+            FROM v2.album_listens al
+            WHERE {where}
+            GROUP BY al.album_id, bucket_start
+        ),
+        peaks AS (
+            SELECT album_id, max(listens) AS peak
+            FROM bucketed
+            GROUP BY album_id
+        )
+        SELECT a.spotify_id, a.name, ar.name, a.image_url
+        FROM peaks
+        JOIN v2.albums a ON a.id = peaks.album_id
+        JOIN v2.artists ar ON ar.id = a.artist_id
+        WHERE a.spotify_id IS NOT NULL
+        ORDER BY peaks.peak DESC, a.name, ar.name, a.spotify_id
+        LIMIT %s
+        """,
+        [bucket, *params, limit],
+    ).fetchall()
+    return _album_items(rows)
+
+
+@router.get("/albums/top", response_model=AlbumList)
+def top_albums(
+    start: date | None = Query(None, description="inclusive Pacific start date"),
+    end: date | None = Query(None, description="inclusive Pacific end date"),
+    limit: int = Query(5, ge=1, le=20),
+    bucket: str | None = Query(None, description="day, week, or month"),
+):
+    """Rank albums by their largest per-bucket count of detected listens."""
+    where, params = _album_filters(start, end)
+    span_days = (end - start).days + 1 if start and end else 365
+    chosen = bucket if bucket in ("day", "week", "month") else _bucket_for_span(span_days)
+    with pool.connection() as conn:
+        return AlbumList(albums=_album_peak_ranking(conn, where, params, chosen, limit))
+
+
+@router.get("/albums/search", response_model=AlbumList)
+def search_albums(
+    q: str = Query(..., min_length=1, max_length=200),
+    start: date | None = Query(None, description="inclusive Pacific start date"),
+    end: date | None = Query(None, description="inclusive Pacific end date"),
+    limit: int = Query(10, ge=1, le=25),
+):
+    """Find listened albums by title or artist in the requested date range."""
+    where, params = _album_filters(start, end)
+    term = f"%{q.strip()}%"
+    with pool.connection() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT a.spotify_id, a.name, ar.name, a.image_url
+            FROM v2.album_listens al
+            JOIN v2.albums a ON a.id = al.album_id
+            JOIN v2.artists ar ON ar.id = a.artist_id
+            WHERE {where}
+              AND a.spotify_id IS NOT NULL
+              AND (a.name ILIKE %s OR ar.name ILIKE %s)
+            GROUP BY a.id, ar.id
+            ORDER BY count(*) DESC, a.name, ar.name, a.spotify_id
+            LIMIT %s
+            """,
+            [*params, term, term, limit],
+        ).fetchall()
+    return AlbumList(albums=_album_items(rows))
+
+
+@router.get("/albums/trends", response_model=AlbumTrends)
+def album_trends(
+    start: date | None = Query(None, description="inclusive Pacific start date"),
+    end: date | None = Query(None, description="inclusive Pacific end date"),
+    limit: int = Query(5, ge=1, le=20),
+    albums: list[str] | None = Query(None, max_length=25, description="repeatable Spotify album ID"),
+    bucket: str | None = Query(None, description="day, week, or month"),
+):
+    """Count coverage-based album listens by Pacific start date."""
+    where, params = _album_filters(start, end)
+    want = list(dict.fromkeys(a.strip() for a in albums or [] if a.strip()))
+    with pool.connection() as conn:
+        first, last = start, end
+        if first is None or last is None:
+            lo, hi = conn.execute(
+                f"""
+                SELECT (min(al.started_at) AT TIME ZONE 'America/Los_Angeles')::date,
+                       (max(al.started_at) AT TIME ZONE 'America/Los_Angeles')::date
+                FROM v2.album_listens al WHERE {where}
+                """,
+                params,
+            ).fetchone()
+            first, last = first or lo, last or hi
+
+        span_days = (last - first).days + 1 if first and last else 365
+        chosen = bucket if bucket in ("day", "week", "month") else _bucket_for_span(span_days)
+        if want:
+            metadata = conn.execute(
+                """
+                SELECT a.spotify_id, a.name, ar.name, a.image_url
+                FROM v2.albums a
+                JOIN v2.artists ar ON ar.id = a.artist_id
+                WHERE a.spotify_id = ANY(%s)
+                  AND EXISTS (
+                      SELECT 1 FROM v2.album_listens al
+                      WHERE al.user_id = 1 AND al.album_id = a.id
+                  )
+                """,
+                [want],
+            ).fetchall()
+            by_id = {item.spotify_id: item for item in _album_items(metadata)}
+            items = [by_id[album_id] for album_id in want if album_id in by_id]
+        else:
+            items = _album_peak_ranking(conn, where, params, chosen, limit)
+        if not items or not first or not last:
+            return AlbumTrends(albums=items, bucket=chosen, dates=[], points=[])
+
+        rows = conn.execute(
+            f"""
+            SELECT date_trunc(%s, {_ALBUM_DAY})::date AS bucket_start,
+                   a.spotify_id, count(*) AS listens
+            FROM v2.album_listens al
+            JOIN v2.albums a ON a.id = al.album_id
+            WHERE {where} AND a.spotify_id = ANY(%s)
+            GROUP BY bucket_start, a.spotify_id
+            """,
+            [chosen, *params, [item.spotify_id for item in items]],
+        ).fetchall()
+
+    by_bucket: dict[date, dict[str, int]] = {}
+    for bucket_day, album_id, count in rows:
+        by_bucket.setdefault(bucket_day, {})[album_id] = count
+
+    points = []
+    for day in _bucket_seq(_bucket_start(first, chosen), _bucket_start(last, chosen), chosen):
+        counts = by_bucket.get(day, {})
+        points.append(AlbumTrendPoint(
+            date=day.isoformat(),
+            counts={item.spotify_id: counts.get(item.spotify_id, 0) for item in items},
+        ))
+    return AlbumTrends(albums=items, bucket=chosen, dates=[p.date for p in points], points=points)

@@ -1,799 +1,554 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-import { Text, Title } from "@tremor/react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   CartesianGrid,
   Line,
-  LineChart as RLineChart,
+  LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
 import type { DateRange } from "react-day-picker";
+import { fetchBounds, getJSON, peekJSON, type ArtistTrends as ArtistResponse, type Bounds, type Bucket } from "../api";
+import { defaultRange, pacificToday } from "../lib/dates";
+import { countLabel, formatCount, parseYMD, toYMD } from "../lib/format";
 import {
-  fetchArtistTrends,
-  fetchBounds,
-  fetchTopArtists,
-  searchArtists,
-  type ArtistTrends as Trends,
-  type Bucket,
-} from "../api";
-import { toYMD } from "../lib/format";
-import { DateRangeFilter } from "./DateRangeFilter";
+  bucketFor,
+  countAt,
+  completeTrendPoints,
+  normalizeSeries,
+  seriesURL,
+  searchSeries,
+  suggestSeries,
+  zoomTrendRange,
+  type TrendData,
+  type TrendItem,
+  type TrendMode,
+  type TrendQuery,
+  type TrendRange,
+} from "../lib/trendData";
+import { useViewState } from "../lib/viewState";
+import { Artwork } from "./Artwork";
+import { RangeControls } from "./RangeControls";
 
-// The time window is an explicit [start, end] (ms). Ctrl/⌘+scroll zooms it
-// smoothly, centered on the cursor so you can drill into any section. Presets
-// are quick jumps that snap the window to a span ending today.
-const DAY_MS = 86_400_000;
-const PRESETS: { label: string; days: number | null }[] = [
-  { label: "3M", days: 90 },
-  { label: "6M", days: 183 },
-  { label: "1Y", days: 365 },
-  { label: "2Y", days: 730 },
-  { label: "5Y", days: 1825 },
-  { label: "All", days: null }, // null = full data range
-];
-const MIN_SPAN_MS = 14 * DAY_MS; // don't zoom in tighter than two weeks
-const ZOOM_RATE = 0.01; // window scale per unit of wheel delta (higher = faster)
+const MAX_SERIES = 20;
+const COLORS = ["#e65132", "#5479bd", "#258571", "#9763b0", "#bb7816", "#3b829f", "#be4d75", "#75862c"];
+const shortDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+const longDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
+const monthDate = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric" });
 
-interface Window {
-  start: number;
-  end: number;
-}
-
-/** A picked artist: in the chip row, optionally drawn on the chart. */
 interface Pick {
-  name: string;
+  item: TrendItem;
   visible: boolean;
-  removing?: boolean;          // chip + line are both exiting (× button)
-  lineState?: "entering" | "exiting"; // toggle fade animation phase
+  color: number;
 }
 
-// Tremor chart colors, cycled across however many artists are selected.
-const COLORS = [
-  "blue",
-  "emerald",
-  "amber",
-  "rose",
-  "violet",
-  "cyan",
-  "fuchsia",
-  "lime",
-  "indigo",
-  "orange",
-  "teal",
-  "pink",
-];
-
-// 500-shade hex per Tremor/Tailwind color, so the chip dots match the lines.
-const COLOR_HEX: Record<string, string> = {
-  blue: "#3b82f6",
-  emerald: "#10b981",
-  amber: "#f59e0b",
-  rose: "#f43f5e",
-  violet: "#8b5cf6",
-  cyan: "#06b6d4",
-  fuchsia: "#d946ef",
-  lime: "#84cc16",
-  indigo: "#6366f1",
-  orange: "#f97316",
-  teal: "#14b8a6",
-  pink: "#ec4899",
-};
-
-const monthFmt = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric" });
-const dayFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
-
-/** Granularity for a window span (days), mirroring the backend thresholds. */
-function bucketFor(spanDays: number): Bucket {
-  if (spanDays <= 45) return "day";
-  if (spanDays <= 300) return "week";
-  return "month";
+function toQuery(value: DateRange | undefined): TrendRange {
+  if (!value?.from || !value.to) return {};
+  return { start: toYMD(value.from), end: toYMD(value.to) };
 }
 
-/** Bucket-start "YYYY-MM-DD" -> ms (local midnight, no tz shift). */
-function isoToMs(iso: string): number {
-  const [y, m, d] = iso.split("-").map(Number);
-  return new Date(y, m - 1, d).getTime();
+function readDate(param: string | null) {
+  if (!param || !/^\d{4}-\d{2}-\d{2}$/.test(param)) return undefined;
+  return toYMD(parseYMD(param)) === param ? param : undefined;
 }
 
-/** Bucket-start "YYYY-MM-DD" -> axis label, granularity-aware (no tz shift). */
-function formatBucket(iso: string, bucket: Bucket): string {
-  const [y, m, d] = iso.split("-").map(Number);
-  const date = new Date(y, m - 1, d);
-  return bucket === "month" ? monthFmt.format(date) : dayFmt.format(date);
+function TrendArtwork({ mode, item, imageUrls, className }: {
+  mode: TrendMode;
+  item: TrendItem;
+  imageUrls?: Record<string, string | null>;
+  className: string;
+}) {
+  const image = imageUrls && Object.hasOwn(imageUrls, item.id) ? imageUrls[item.id] : item.image;
+  return (
+    <Artwork
+      kind={mode === "artists" ? "artist" : "album"}
+      src={image}
+      name={item.name}
+      className={className}
+    />
+  );
 }
 
-export function ArtistTrends() {
-  const todayMs = useMemo(() => Date.now(), []);
-  const [dataMin, setDataMin] = useState(todayMs - 365 * 20 * DAY_MS);
-  const [win, setWin] = useState<Window>({
-    start: todayMs - 183 * DAY_MS,
-    end: todayMs,
-  });
-  const [committedWin, setCommittedWin] = useState<Window>(win);
+function labelDate(day: string, bucket: Bucket, long = false) {
+  const date = parseYMD(day);
+  if (bucket === "month") return monthDate.format(date);
+  const label = (long ? longDate : shortDate).format(date);
+  return long && bucket === "week" ? `Week of ${label}` : label;
+}
 
-  // Earliest play, so zooming all the way out lands on the full range.
+function useTrendBounds() {
+  const [bounds, setBounds] = useState(() => peekJSON<Bounds>("/api/history/bounds"));
   useEffect(() => {
-    fetchBounds()
-      .then((b) => {
-        const [y, m, d] = b.earliest.split("-").map(Number);
-        setDataMin(new Date(y, m - 1, d).getTime());
-      })
-      .catch(() => {});
+    let current = true;
+    fetchBounds().then((value) => {
+      if (current) setBounds(value);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, []);
+  return bounds;
+}
+
+export function ArtistTrends({ mode = "artists" }: { mode?: TrendMode }) {
+  // React Router can render the same component type across these two routes.
+  // A key keeps their transient requests, search controls, and chart focus separate.
+  return <TrendPage key={mode} mode={mode} />;
+}
+
+function TrendPage({ mode }: { mode: TrendMode }) {
+  const [params, setParams] = useSearchParams();
+  const [stored, setStored] = useViewState<TrendRange>(`trend-range:${mode}`, () => toQuery(defaultRange(mode)));
+  const [picks, setPicks] = useViewState<Pick[] | null>(`trend-picks:${mode}`, null);
+  const [focused, setFocused] = useState<string>();
+  const [selectedDay, setSelectedDay] = useState<string>();
+  const [draft, setDraft] = useState<DateRange>();
+  const [retry, setRetry] = useState(0);
+  const [result, setResult] = useState<{ key: string; data?: TrendData; error?: string }>();
+  const bounds = useTrendBounds();
+  const today = useMemo(() => pacificToday(), []);
+  const unit = mode === "artists" ? "play" : "listen";
+  const entity = mode === "artists" ? "artist" : "album";
+
+  const urlStart = readDate(params.get("start"));
+  const urlEnd = readDate(params.get("end"));
+  const allTime = params.get("range") === "all";
+  const validUrl = Boolean((urlStart || urlEnd) && !(urlStart && urlEnd && urlStart > urlEnd));
+  const start = validUrl ? urlStart : allTime ? undefined : stored.start;
+  const end = validUrl ? urlEnd : allTime ? undefined : stored.end;
+  const bucket = bucketFor(start ?? bounds?.earliest, end ?? toYMD(today));
+  const idsKey = JSON.stringify(picks?.map(({ item }) => item.id).sort() ?? []);
+  const needsSeed = picks === null;
+  const needsData = needsSeed || idsKey !== "[]";
+  // A cached series must match the range, bucket and complete set of IDs.
+  const url = needsSeed || !needsData ? undefined
+    : seriesURL(mode, { start, end, bucket }, JSON.parse(idsKey) as string[]);
+  const requestKey = url ?? JSON.stringify([mode, start, end, bucket]);
+  const cached = url && peekJSON<TrendData | ArtistResponse>(url);
+  const snapshot = useMemo(() => cached ? normalizeSeries(cached) : undefined, [cached]);
+
+  useEffect(() => {
+    let current = true;
+    if (!needsData) return;
+    const range = { start, end, bucket };
+
+    async function load() {
+      try {
+        if (!url) {
+          const items = await suggestSeries(mode, range, 5);
+          if (!current) return;
+          if (items.length) {
+            setPicks((previous) => previous ?? items.map((item, i) => ({ item, color: i, visible: true })));
+          } else {
+            setResult({ key: requestKey, data: { bucket: bucket ?? "month", points: [] } });
+          }
+          return;
+        }
+        const data = normalizeSeries(await getJSON<TrendData | ArtistResponse>(url));
+        if (current) setResult({ key: requestKey, data });
+      } catch (error) {
+        if (current) setResult({
+          key: requestKey,
+          error: error instanceof Error ? error.message : "The chart could not load.",
+        });
+      }
+    }
+    void load();
+    return () => { current = false; };
+  }, [mode, start, end, bucket, needsData, url, requestKey, retry, setPicks]);
+
+  const data = needsData && result?.key === requestKey ? result.data ?? snapshot : snapshot;
+  const error = needsData && result?.key === requestKey ? result.error : undefined;
+  const displayedFrom = start ?? (end ? bounds?.earliest ?? end : undefined);
+  const dateValue = draft ?? (displayedFrom
+    ? { from: parseYMD(displayedFrom), to: end ? parseYMD(end) : today }
+    : undefined);
+  const chartRef = useRef<HTMLDivElement>(null);
+
+  function applyRange(range: TrendRange) {
+    setStored(range);
+    if (params.has("start") || params.has("end") || allTime) {
+      const updated = new URLSearchParams(params);
+      updated.delete("start");
+      updated.delete("end");
+      updated.delete("range");
+      if (range.start) updated.set("start", range.start);
+      if (range.end) updated.set("end", range.end);
+      if (!range.start && !range.end) updated.set("range", "all");
+      setParams(updated, { replace: true });
+    }
+    setSelectedDay(undefined);
+  }
+
+  function changeRange(value: DateRange | undefined) {
+    if (value?.from && !value.to) {
+      setDraft(value);
+      return;
+    }
+    setDraft(undefined);
+    applyRange(toQuery(value));
+  }
+
+  const minDay = bounds?.earliest;
+  const maxDay = toYMD(today);
+  const zoom = useRef<{ run: (factor: number, focus?: number) => void }>({ run: () => {} });
+  function zoomRange(factor: number, focus?: number) {
+    if (!minDay) return;
+    applyRange(zoomTrendRange(start ?? minDay, end ?? maxDay, minDay, maxDay, factor, focus));
+  }
+  useEffect(() => {
+    zoom.current.run = zoomRange;
+  });
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    let timer: number | undefined;
+    let factor = 1;
+    function wheel(event: WheelEvent) {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const rect = chart!.getBoundingClientRect();
+      const focus = rect.width ? Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) : 0.5;
+      factor *= Math.exp(Math.max(-100, Math.min(100, event.deltaY)) * 0.003);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        zoom.current.run(factor, focus);
+        factor = 1;
+      }, 90);
+    }
+    chart.addEventListener("wheel", wheel, { passive: false });
+    return () => {
+      chart.removeEventListener("wheel", wheel);
+      window.clearTimeout(timer);
+    };
   }, []);
 
-  // Debounce the window so continuous scrolling doesn't spam the API.
-  useEffect(() => {
-    const id = setTimeout(() => setCommittedWin(win), 150);
-    return () => clearTimeout(id);
-  }, [win]);
+  const points = data?.points ?? [];
+  const rotation = data && bounds ? completeTrendPoints(data, { start, end }, bounds, today) : [];
+  const visible = picks?.filter((pick) => pick.visible) ?? [];
+  const readout = points.find((point) => point.date === selectedDay);
+  const actualBucket = data?.bucket ?? bucket;
+  const loading = needsData && !data && !error;
+  const hasActivity = points.some((point) => visible.some(({ item }) => countAt(point, item.id) > 0));
 
-  const isAll =
-    committedWin.start <= dataMin + DAY_MS && committedWin.end >= todayMs - DAY_MS;
-  const { start: effStart, end: effEnd } = useMemo(
-    () => ({
-      start: isAll ? undefined : toYMD(new Date(committedWin.start)),
-      end: toYMD(new Date(committedWin.end)),
-    }),
-    [committedWin, isAll],
-  );
-
-  // The picked artists; some may be toggled off (kept as a chip, no line).
-  const [picks, setPicks] = useState<Pick[]>([]);
-  const seeded = useRef(false);
-  const [data, setData] = useState<Trends | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  // On range change, keep the selected (visible) artists and replace the
-  // unselected suggestions with this range's top artists (hidden by default;
-  // shown on first load).
-  useEffect(() => {
-    let cancelled = false;
-    const spanDays = (committedWin.end - committedWin.start) / DAY_MS;
-    fetchTopArtists({ start: effStart, end: effEnd, limit: 5, bucket: bucketFor(spanDays) })
-      .then((top) => {
-        if (cancelled) return;
-        // Flip the ref outside the updater so it stays pure (StrictMode-safe).
-        const firstLoad = !seeded.current;
-        seeded.current = true;
-        setPicks((prev) => {
-          const kept = prev.filter((p) => p.visible);
-          const keptNames = new Set(kept.map((p) => p.name));
-          const additions = top
-            .filter((n) => !keptNames.has(n))
-            .map((n) => ({ name: n, visible: firstLoad }));
-          return [...kept, ...additions];
-        });
-      })
-      .catch((e) => !cancelled && setError(String(e)));
-    return () => {
-      cancelled = true;
-    };
-  }, [effStart, effEnd]);
-
-  // Load series for every picked artist (visible or not) so toggling is instant.
-  // Keyed on the names + range, not visibility, to avoid needless refetches.
-  const namesKey = picks.map((p) => p.name).join("\u0001");
-  useEffect(() => {
-    const names = namesKey ? namesKey.split("\u0001") : [];
-    if (names.length === 0) {
-      setData(null);
-      return;
-    }
-    let cancelled = false;
-    setError(null);
-    const spanDays = (committedWin.end - committedWin.start) / DAY_MS;
-    fetchArtistTrends({ start: effStart, end: effEnd, artists: names, bucket: bucketFor(spanDays) })
-      .then((d) => !cancelled && setData(d))
-      .catch((e) => !cancelled && setError(String(e)));
-    return () => {
-      cancelled = true;
-    };
-  }, [namesKey, effStart, effEnd]);
-
-  // Filter to the live zoom window for immediate viewport feedback on scroll;
-  // committedWin data may cover a wider range while a new fetch is in flight.
-  // Annotated because spreading a Record<> into an object literal drops the
-  // index signature, leaving TS with just `{ date: string }` — and the y-axis
-  // pass below indexes these points by artist name.
-  const chartData = useMemo<Record<string, string | number>[]>(
-    () =>
-      data?.points
-        .filter((p) => {
-          const ms = isoToMs(String(p.date));
-          return ms >= win.start && ms <= win.end;
-        })
-        .map((p) => ({
-          ...p,
-          date: formatBucket(String(p.date), data.bucket),
-        })) ?? [],
-    [data, win],
-  );
-
-  // Stable color per artist by position in the full pick list.
-  const colorOf = (name: string) =>
-    COLORS[picks.findIndex((p) => p.name === name) % COLORS.length];
-
-  // Fade lines in: when lineState="entering", a CSS @keyframes animation plays
-  // immediately on mount (no prior paint needed). After 320ms we clear the state
-  // so the normal opacity:1 rule takes over seamlessly.
-  const enteringKey = picks.filter((p) => p.lineState === "entering").map((p) => p.name).join(",");
-  useEffect(() => {
-    if (!enteringKey) return;
-    const id = setTimeout(() => {
-      setPicks((prev) => prev.map((p) => p.lineState === "entering" ? { ...p, lineState: undefined } : p));
-    }, 320);
-    return () => clearTimeout(id);
-  }, [enteringKey]);
-
-  // Fade lines out: after 310ms (longer than the 300ms CSS transition), remove
-  // the series from the DOM entirely.
-  const exitingKey = picks.filter((p) => p.lineState === "exiting").map((p) => p.name).join(",");
-  useEffect(() => {
-    if (!exitingKey) return;
-    const id = setTimeout(() => {
-      setPicks((prev) => prev.map((p) => p.lineState === "exiting" ? { ...p, lineState: undefined } : p));
-    }, 320);
-    return () => clearTimeout(id);
-  }, [exitingKey]);
-
-  // Names fully visible (no animation in progress) — used to filter tooltip.
-  const visibleNames = useMemo(
-    () => new Set(picks.filter((p) => p.visible && !p.lineState && !p.removing).map((p) => p.name)),
-    [picks],
-  );
-
-  // Y-axis upper bound: include entering artists (so axis starts stretching as
-  // the line fades in) but exclude exiting/removing (axis starts compressing as
-  // the line fades out). Add 10% headroom so the top tick sits above the lines.
-  const yMax = useMemo(() => {
-    const namesForAxis = new Set(
-      picks
-        .filter((p) => p.visible && p.lineState !== "exiting" && !p.removing)
-        .map((p) => p.name),
-    );
-    let max = 0;
-    for (const point of chartData) {
-      for (const name of namesForAxis) {
-        const v = Number(point[name] ?? 0);
-        if (v > max) max = v;
-      }
-    }
-    return max > 0 ? Math.ceil(max * 1.1) : "auto";
-  }, [chartData, picks]);
-
-  // Stable tick values computed from the target yMax so labels don't change
-  // on every animation frame (which causes the spaz effect).
-  const stableTicks = useMemo(() => {
-    if (yMax === "auto" || typeof yMax !== "number" || yMax <= 0) return undefined;
-    const roughStep = yMax / 4;
-    const magnitude = Math.pow(10, Math.floor(Math.log10(roughStep)));
-    const step = Math.ceil(roughStep / magnitude) * magnitude;
-    const ticks: number[] = [];
-    for (let t = 0; t <= yMax; t += step) ticks.push(Math.round(t));
-    if (ticks[ticks.length - 1] < yMax) ticks.push(Math.round(yMax));
-    return ticks;
-  }, [yMax]);
-
-  // Smoothly animate the Y-axis scale when yMax changes so existing lines
-  // ease up/down instead of jumping instantly.
-  // Tracks artists added from search whose data hasn't arrived yet. The <Line>
-  // is not mounted until data is ready, so the fade-in plays on the real path.
-  const awaitingDataRef = useRef<Set<string>>(new Set());
-
-  const [displayYMax, setDisplayYMax] = useState<number | "auto">("auto");
-  const displayYMaxRef = useRef<number | "auto">("auto");
-  const yMaxAnimRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (yMax === "auto") {
-      if (yMaxAnimRef.current !== null) cancelAnimationFrame(yMaxAnimRef.current);
-      displayYMaxRef.current = "auto";
-      setDisplayYMax("auto");
-      return;
-    }
-    const target = yMax as number;
-    const from = typeof displayYMaxRef.current === "number" ? displayYMaxRef.current : target;
-    if (yMaxAnimRef.current !== null) cancelAnimationFrame(yMaxAnimRef.current);
-    const DURATION = 300;
-    const t0 = performance.now();
-    function tick(now: number) {
-      const t = Math.min((now - t0) / DURATION, 1);
-      const eased = t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t;
-      const cur = from + (target - from) * eased;
-      displayYMaxRef.current = cur;
-      setDisplayYMax(cur);
-      if (t < 1) {
-        yMaxAnimRef.current = requestAnimationFrame(tick);
-      } else {
-        yMaxAnimRef.current = null;
-      }
-    }
-    yMaxAnimRef.current = requestAnimationFrame(tick);
-    return () => {
-      if (yMaxAnimRef.current !== null) cancelAnimationFrame(yMaxAnimRef.current);
-    };
-  }, [yMax]);
-
-  function toggle(name: string) {
-    setPicks((prev) => {
-      const pick = prev.find((p) => p.name === name);
-      if (!pick) return prev;
-      if (pick.visible) {
-        return prev.map((p) =>
-          p.name !== name ? p : { ...p, visible: false, lineState: "exiting" as const },
-        );
-      } else {
-        return prev.map((p) =>
-          p.name !== name ? p : { ...p, visible: true, lineState: "entering" as const },
-        );
-      }
-    });
-  }
-  function remove(name: string) {
-    // Mark for exit animation; delete the pick after the transition completes.
-    setPicks((prev) => prev.map((p) => (p.name === name ? { ...p, removing: true } : p)));
-    setTimeout(() => {
-      setPicks((prev) => prev.filter((p) => p.name !== name));
-    }, 320);
-  }
-  function add(name: string) {
-    // If data is already available for this artist (e.g. it was fetched as part
-    // of the current seed), animate immediately. Otherwise, hold off mounting
-    // the <Line> until the fetch returns so the fade plays on the real path.
-    const hasData = data?.artists.includes(name) ?? false;
-    setPicks((prev) => {
-      if (prev.some((p) => p.name === name)) return prev;
-      if (hasData) return [...prev, { name, visible: true, lineState: "entering" as const }];
-      awaitingDataRef.current.add(name);
-      return [...prev, { name, visible: true }];
+  function addSeries(item: TrendItem) {
+    setPicks((previous) => {
+      const existing = previous ?? [];
+      if (existing.length >= MAX_SERIES || existing.some((pick) => pick.item.id === item.id)) return existing;
+      const color = COLORS.findIndex((_, i) => !existing.some((pick) => pick.color === i));
+      return [...existing, { item, color: color < 0 ? existing.length % COLORS.length : color, visible: true }];
     });
   }
 
-  // When a new fetch completes, start the enter animation for any artists that
-  // were added while their data was still in flight.
-  useEffect(() => {
-    if (!data || awaitingDataRef.current.size === 0) return;
-    const ready = data.artists.filter((a) => awaitingDataRef.current.has(a));
-    if (ready.length === 0) return;
-    ready.forEach((a) => awaitingDataRef.current.delete(a));
-    setPicks((prev) =>
-      prev.map((p) =>
-        ready.includes(p.name) && p.visible && !p.lineState && !p.removing
-          ? { ...p, lineState: "entering" as const }
-          : p,
-      ),
-    );
-  }, [data]);
-
-  // Snap to a preset span ending today ("All" = whole data range).
-  function applyPreset(days: number | null) {
-    setWin({ start: days === null ? dataMin : todayMs - days * DAY_MS, end: todayMs });
+  function moveReadout(offset: number) {
+    const current = points.findIndex((point) => point.date === selectedDay);
+    const index = current < 0 ? points.length - 1 : Math.min(points.length - 1, Math.max(0, current + offset));
+    setSelectedDay(points[index]?.date);
   }
-
-  // Custom range from the date picker; clearing resets to the last year.
-  function applyCustomRange(range: DateRange | undefined) {
-    if (range?.from && range?.to) {
-      setWin({ start: range.from.getTime(), end: range.to.getTime() });
-    } else if (!range) {
-      setWin({ start: todayMs - 365 * DAY_MS, end: todayMs });
-    }
-  }
-  const pickerValue: DateRange = {
-    from: new Date(committedWin.start),
-    to: new Date(committedWin.end),
-  };
-
-  // Ctrl/⌘ + scroll zooms the window, centered on the date under the cursor, so
-  // you can drill into a specific section. Scroll down widens, up narrows.
-  const chartRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = chartRef.current;
-    if (!el) return;
-    function onWheel(e: WheelEvent) {
-      if (!(e.ctrlKey || e.metaKey)) return;
-      e.preventDefault();
-      // Anchor on the plot area (the cartesian grid), falling back to the box.
-      const grid = el!.querySelector(".recharts-cartesian-grid")?.getBoundingClientRect();
-      const rect = grid ?? el!.getBoundingClientRect();
-      // Cursor position as a fraction of the plot width (center if unmeasurable).
-      const f =
-        rect.width > 0
-          ? Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width))
-          : 0.5;
-      const factor = Math.exp(e.deltaY * ZOOM_RATE);
-      setWin((prev) => {
-        const anchor = prev.start + f * (prev.end - prev.start);
-        let start = anchor - (anchor - prev.start) * factor;
-        let end = anchor + (prev.end - anchor) * factor;
-        // Clamp to the data range, then enforce a minimum span around the anchor.
-        start = Math.max(dataMin, start);
-        end = Math.min(todayMs, end);
-        if (end - start < MIN_SPAN_MS) {
-          const c = (start + end) / 2;
-          start = Math.max(dataMin, c - MIN_SPAN_MS / 2);
-          end = Math.min(todayMs, start + MIN_SPAN_MS);
-        }
-        return { start, end };
-      });
-    }
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, [dataMin, todayMs]);
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <div className="min-w-0 space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <Title>Top artists over time</Title>
-          <Text>
-            Plays per {data?.bucket ?? "period"} — click a name to show or hide its
-            line.
-          </Text>
+          <h1 className="page-title">Listening by {entity}</h1>
+          <p className="mt-2 text-sm text-[var(--muted)]">
+            {mode === "artists" ? "Track plays" : "Detected album listens"}
+            {actualBucket && ` per ${actualBucket}`}
+          </p>
         </div>
-        <div className="flex items-center gap-2">
-          <div className="flex rounded-tremor-small border border-tremor-border p-0.5 dark:border-dark-tremor-border">
-            {PRESETS.map((p) => {
-              const spanDays = (committedWin.end - committedWin.start) / DAY_MS;
-              const endsToday = committedWin.end >= todayMs - DAY_MS;
-              const active =
-                p.days === null
-                  ? isAll
-                  : !isAll && endsToday && Math.abs(spanDays - p.days) < 1;
-              return (
-                <button
-                  key={p.label}
-                  onClick={() => applyPreset(p.days)}
-                  className={
-                    "rounded-[0.3rem] px-2.5 py-1 text-tremor-default " +
-                    (active
-                      ? "bg-tremor-brand text-tremor-brand-inverted"
-                      : "text-tremor-content hover:text-tremor-content-strong dark:text-dark-tremor-content dark:hover:text-dark-tremor-content-strong")
-                  }
-                >
-                  {p.label}
-                </button>
-              );
-            })}
-          </div>
-          <DateRangeFilter
-            value={pickerValue}
-            onChange={applyCustomRange}
-            earliest={new Date(dataMin)}
-            latest={new Date(todayMs)}
-          />
-        </div>
+        <RangeControls page={mode} value={dateValue} onChange={changeRange} earliest={bounds && parseYMD(bounds.earliest)} latest={today} />
       </div>
 
-      <ArtistPicker
-        selected={picks.map((p) => p.name)}
-        onAdd={add}
-        start={effStart}
-        end={effEnd}
-        bucket={bucketFor((committedWin.end - committedWin.start) / DAY_MS)}
-      />
-
-      {picks.length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {picks.map((p) => (
-            <ChipItem
-              key={p.name}
-              pick={p}
-              color={COLOR_HEX[colorOf(p.name)]}
-              onToggle={() => toggle(p.name)}
-              onRemove={() => remove(p.name)}
-            />
-          ))}
+      <section aria-label={`${entity} listening chart`} className="surface min-w-0 p-3 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-1">
+          <h2 className="text-sm font-semibold">Listening over time</h2>
+          <div className="flex items-center gap-2">
+            <button type="button" className="control min-h-10 min-w-10" disabled={!minDay} aria-label="Zoom out" onClick={() => zoomRange(1.5)}>−</button>
+            <button type="button" className="control min-h-10 min-w-10" disabled={!minDay} aria-label="Zoom in" onClick={() => zoomRange(0.67)}>+</button>
+          </div>
         </div>
-      )}
 
-      {error && <Text className="text-red-500">{error}</Text>}
-
-      <div ref={chartRef}>
-        {!data && !error && (picks.length > 0 || !seeded.current) ? (
-          <div className="h-80 animate-pulse rounded-tremor-default bg-gray-200 dark:bg-gray-700" />
-        ) : picks.length > 0 && data && data.points.length > 0 ? (
-          <>
-            <style>{
-              `@keyframes al-fadein{from{opacity:0}to{opacity:1}}` +
-              picks
-                .map((p, i) =>
-                  p.lineState === "entering"
-                    ? `.artist-line-${i}{animation:al-fadein 300ms ease forwards}`
-                    : `.artist-line-${i}{opacity:${p.visible && !p.lineState && !p.removing ? 1 : 0};transition:opacity 300ms ease}`
-                )
-                .join("")
-            }</style>
-            <ResponsiveContainer width="100%" height={320}>
-              <RLineChart data={chartData} margin={{ top: 4, right: 4, left: 0, bottom: 4 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(107,114,128,0.2)" vertical={false} />
-                <XAxis
-                  dataKey="date"
-                  tick={{ fontSize: 12, fill: "#6b7280" }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <YAxis
-                  width={40}
-                  tick={{ fontSize: 12, fill: "#6b7280" }}
-                  axisLine={false}
-                  tickLine={false}
-                  domain={[0, displayYMax]}
-                  allowDataOverflow
-                  ticks={
-                    stableTicks && typeof displayYMax === "number"
-                      ? stableTicks.filter((t) => t <= displayYMax + 0.5)
-                      : stableTicks
-                  }
-                />
-                <Tooltip
-                  content={({ active, payload, label }) => (
-                    <SortedTooltip
-                      active={active}
-                      payload={payload?.filter((p) => visibleNames.has(String(p.dataKey)))}
-                      label={String(label ?? "")}
-                      colorOf={colorOf}
-                    />
-                  )}
-                />
-                {picks
-                  .filter(
-                    (p) =>
-                      (p.visible || p.lineState || p.removing) &&
-                      !awaitingDataRef.current.has(p.name),
-                  )
-                  .map((p) => (
+        {error && data && (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+            <span>Showing the last chart. Refresh failed.</span>
+            <button className="control" onClick={() => { setResult(undefined); setRetry((n) => n + 1); }}>Retry</button>
+          </div>
+        )}
+        <div ref={chartRef} className="min-w-0">
+          {loading ? (
+            <div role="status" className="my-4 grid h-60 place-items-center rounded-2xl bg-[var(--paper)] text-sm text-[var(--muted)] motion-safe:animate-pulse sm:h-80">
+              Loading chart…
+            </div>
+          ) : error && !data ? (
+            <div role="alert" className="grid min-h-60 place-content-center justify-items-center gap-3 text-center text-sm sm:min-h-80">
+              <p>{error}</p>
+              <button type="button" className="control" onClick={() => { setResult(undefined); setRetry((n) => n + 1); }}>Retry</button>
+            </div>
+          ) : hasActivity && actualBucket ? (
+            <div className="mt-3 h-[260px] w-full sm:h-[350px]">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart
+                  accessibilityLayer
+                  data={points}
+                  margin={{ top: 12, right: 16, left: 0, bottom: 0 }}
+                  onClick={(state) => {
+                    if (typeof state?.activeLabel === "string") setSelectedDay(state.activeLabel);
+                  }}
+                >
+                  <CartesianGrid vertical={false} stroke="var(--line)" />
+                  <XAxis
+                    dataKey="date"
+                    minTickGap={34}
+                    tickFormatter={(day: string) => labelDate(day, actualBucket)}
+                    tick={{ fontSize: 11, fill: "var(--muted)" }}
+                    tickLine={false}
+                    axisLine={false}
+                    tickMargin={12}
+                  />
+                  <YAxis width={38} allowDecimals={false} tick={{ fontSize: 11, fill: "var(--muted)" }} tickLine={false} axisLine={false} />
+                  <Tooltip
+                    position={{ y: 8 }}
+                    contentStyle={{ background: "var(--panel)", border: "1px solid var(--line)", borderRadius: 12, fontSize: 12, maxWidth: "min(17rem, 60vw)", whiteSpace: "normal" }}
+                    labelStyle={{ color: "var(--ink)", fontWeight: 700 }}
+                    itemStyle={{ whiteSpace: "normal" }}
+                    labelFormatter={(day: string) => labelDate(day, actualBucket, true)}
+                    formatter={(value: number, name: string) => [countLabel(value, unit), name]}
+                  />
+                  {readout && <ReferenceLine x={readout.date} stroke="var(--muted)" strokeDasharray="4 4" />}
+                  {visible.map(({ item, color }) => (
                     <Line
-                      key={p.name}
-                      dataKey={p.name}
-                      stroke={COLOR_HEX[colorOf(p.name)]}
-                      strokeWidth={2}
-                      dot={false}
-                      type="monotone"
-                      connectNulls
+                      key={item.id}
+                      name={item.artist ? `${item.name} · ${item.artist}` : item.name}
+                      dataKey={(point: TrendData["points"][number]) => countAt(point, item.id)}
+                      stroke={COLORS[color]}
+                      strokeWidth={focused === item.id ? 3.6 : 2.4}
+                      opacity={focused && focused !== item.id ? 0.35 : 1}
+                      dot={points.length === 1}
+                      activeDot={{ r: 4 }}
                       isAnimationActive={false}
-                      className={`artist-line-${picks.indexOf(p)}`}
                     />
                   ))}
-              </RLineChart>
-            </ResponsiveContainer>
-          </>
-        ) : (
-          <Text className="py-12 text-center text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
-            {picks.length === 0
-              ? "No artists selected — search above to add some."
-              : "No lines shown — click an artist above to display it."}
-          </Text>
-        )}
-      </div>
-
-      <Text className="text-right text-tremor-label text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
-        Tip: Ctrl/⌘ + scroll over the chart to zoom; it centers on the cursor.
-      </Text>
-    </div>
-  );
-}
-
-/** Tooltip listing artists by descending plays at the hovered point. */
-function SortedTooltip({
-  active,
-  payload,
-  label,
-  colorOf,
-}: {
-  active?: boolean;
-  // Mirrors recharts' own tooltip payload, which is wider than it looks:
-  // dataKey and name can be numbers, and value can be an array.
-  payload?: Array<{
-    dataKey?: string | number;
-    name?: string | number;
-    value?: string | number | Array<string | number>;
-  }>;
-  label?: string;
-  colorOf: (name: string) => string;
-}) {
-  if (!active || !payload?.length) return null;
-  const rows = payload
-    .map((p) => ({
-      name: String(p.dataKey ?? p.name ?? ""),
-      value: Number(p.value),
-    }))
-    .filter((r) => r.name !== "" && Number.isFinite(r.value))
-    .sort((a, b) => b.value - a.value);
-  return (
-    <div className="rounded-tremor-default border border-tremor-border bg-tremor-background p-2 text-tremor-default shadow-tremor-dropdown dark:border-dark-tremor-border dark:bg-dark-tremor-background">
-      <div className="mb-1 border-b border-tremor-border pb-1 font-medium text-tremor-content-strong dark:border-dark-tremor-border dark:text-dark-tremor-content-strong">
-        {label}
-      </div>
-      <div className="space-y-0.5">
-        {rows.map((r) => (
-          <div key={r.name} className="flex items-center justify-between gap-4">
-            <div className="flex items-center gap-1.5">
-              <span
-                className="h-2 w-2 shrink-0 rounded-full"
-                style={{ backgroundColor: COLOR_HEX[colorOf(r.name)] }}
-              />
-              <span className="text-tremor-content dark:text-dark-tremor-content">
-                {r.name}
-              </span>
+                </LineChart>
+              </ResponsiveContainer>
             </div>
-            <span className="tabular-nums font-medium text-tremor-content-strong dark:text-dark-tremor-content-strong">
-              {r.value.toLocaleString()}
-            </span>
+          ) : (
+            <p role="status" className="grid min-h-52 place-items-center px-4 text-center text-sm text-[var(--muted)] sm:min-h-80">
+              {visible.length
+                ? `No ${unit}s for the selected ${mode} in this range.`
+                : `Show a selected ${entity} or add one to compare.`}
+            </p>
+          )}
+        </div>
+
+        {hasActivity && actualBucket && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] px-1 pt-3">
+            <p className="text-sm text-[var(--muted)]">
+              {readout ? labelDate(readout.date, actualBucket, true) : `Inspect a ${actualBucket}`}
+            </p>
+            <div className="flex items-center gap-2" aria-label="Inspect chart values">
+              <button className="control min-h-10 min-w-10" type="button" aria-label={`Previous ${actualBucket}`} disabled={readout?.date === points[0]?.date} onClick={() => moveReadout(-1)}>‹</button>
+              <button className="control min-h-10 min-w-10" type="button" aria-label={`Next ${actualBucket}`} disabled={readout?.date === points.at(-1)?.date} onClick={() => moveReadout(1)}>›</button>
+              {readout && <button className="control min-h-10" type="button" onClick={() => setSelectedDay(undefined)}>Clear</button>}
+            </div>
           </div>
-        ))}
-      </div>
+        )}
+      </section>
+
+      <section aria-labelledby="trend-series-label" className="surface min-w-0 p-4 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 id="trend-series-label" className="section-heading">Compare {mode}</h2>
+            <p className="mt-1 text-xs text-[var(--muted)]">
+              {rotation.length >= 2 ? "In rotation counts complete periods only." : `Suggested by peak ${unit}s in the range.`}
+            </p>
+          </div>
+          <TrendPicker mode={mode} selected={(picks ?? []).map(({ item }) => item.id)} query={{ start, end, bucket }} onAdd={addSeries} />
+        </div>
+
+        {picks && picks.length > 0 && (
+          <ul className="mt-4 grid gap-2 lg:grid-cols-2">
+            {picks.map(({ item, color, visible: isVisible }) => {
+              const count = points.reduce((sum, point) => sum + countAt(point, item.id), 0);
+              const peak = points.reduce((maximum, point) => Math.max(maximum, countAt(point, item.id)), 0);
+              const active = rotation.filter((point) => countAt(point, item.id) > 0).length;
+              const rotationTotal = rotation.reduce((sum, point) => sum + countAt(point, item.id), 0);
+              const countText = readout
+                ? countLabel(countAt(readout, item.id), unit)
+                : rotation.length >= 2
+                  ? `${formatCount(active)} of ${formatCount(rotation.length)} ${actualBucket}s · ${countLabel(rotationTotal, unit)}`
+                  : data ? countLabel(count, unit) : null;
+
+              return (
+                <li key={item.id} className="flex min-w-0 items-center gap-2 rounded-2xl border border-[var(--line)] p-2.5">
+                  <TrendArtwork mode={mode} item={item} imageUrls={data?.image_urls} className="h-12 w-12 sm:h-14 sm:w-14" />
+                  <div className="min-w-0 flex-1">
+                    <Link
+                      to={`/${entity}/${encodeURIComponent(item.id)}`}
+                      className="block truncate text-sm font-semibold hover:underline"
+                      title={item.artist ? `${item.name} · ${item.artist}` : item.name}
+                    >
+                      {item.name}
+                    </Link>
+                    {item.artist && <p className="truncate text-xs text-[var(--muted)]">{item.artist}</p>}
+                    {isVisible && countText && (
+                      <button
+                        type="button"
+                        aria-label={`Highlight ${item.name}: ${countText}`}
+                        aria-pressed={focused === item.id}
+                        onClick={() => setFocused((current) => current === item.id ? undefined : item.id)}
+                        className="max-w-full break-words text-left text-xs tabular-nums text-[var(--muted)] hover:underline"
+                      >
+                        {countText}
+                      </button>
+                    )}
+                    {isVisible && data && !readout && (
+                      <p className="text-xs tabular-nums text-[var(--muted)]">
+                        Peak {countLabel(peak, unit)}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Show ${item.name} on chart`}
+                    aria-pressed={isVisible}
+                    title={isVisible ? "Hide line" : "Show line"}
+                    className="control min-h-10 min-w-10 shrink-0"
+                    onClick={() => {
+                      setFocused(undefined);
+                      setPicks((previous) => previous?.map((pick) => pick.item.id === item.id ? { ...pick, visible: !pick.visible } : pick) ?? []);
+                    }}
+                  >
+                    <span className="mx-auto block h-3 w-3 rounded-full border-2" style={{ background: isVisible ? COLORS[color] : "transparent", borderColor: COLORS[color] }} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${item.name}`}
+                    className="min-h-10 min-w-8 shrink-0 rounded-md text-xl text-[var(--muted)] hover:bg-[var(--paper)]"
+                    onClick={() => {
+                      setFocused(undefined);
+                      setPicks((previous) => previous?.filter((pick) => pick.item.id !== item.id) ?? []);
+                    }}
+                  >
+                    ×
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }
 
-/** Animated chip for a picked artist. Fades + scales in on mount, out on remove. */
-function ChipItem({
-  pick,
-  color,
-  onToggle,
-  onRemove,
-}: {
-  pick: Pick;
-  color: string;
-  onToggle: () => void;
-  onRemove: () => void;
+function TrendPicker({ mode, selected, onAdd, query }: {
+  mode: TrendMode;
+  selected: string[];
+  onAdd: (item: TrendItem) => void;
+  query: TrendQuery;
 }) {
-  const [visible, setVisible] = useState(false);
+  const [value, setValue] = useState("");
+  const [open, setOpen] = useState(false);
+  const [result, setResult] = useState<{ key: string; items: TrendItem[]; failed?: boolean }>();
+  const root = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const popup = useId();
+  const term = value.trim();
+  const { start, end, bucket } = query;
+  const requestKey = JSON.stringify([term, mode, start, end, bucket]);
+  const loaded = result?.key === requestKey ? result : undefined;
+  const items = loaded?.items.filter((item) => !selected.includes(item.id)) ?? [];
+
   useEffect(() => {
-    const id = requestAnimationFrame(() => setVisible(true));
-    return () => cancelAnimationFrame(id);
+    if (!open) return;
+    let current = true;
+    const id = window.setTimeout(() => {
+      const request = term ? searchSeries(mode, term, { start, end }) : suggestSeries(mode, { start, end, bucket }, 20);
+      request.then((items) => {
+        if (current) setResult({ key: requestKey, items });
+      }).catch(() => {
+        if (current) setResult({ key: requestKey, items: [], failed: true });
+      });
+    }, term ? 160 : 0);
+    return () => {
+      current = false;
+      window.clearTimeout(id);
+    };
+  }, [open, term, requestKey, mode, start, end, bucket]);
+
+  useEffect(() => {
+    function outside(event: PointerEvent) {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    }
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
   }, []);
 
-  const shown = visible && !pick.removing;
-
   return (
-    <span
-      className={
-        "inline-flex items-center gap-1.5 rounded-tremor-full border px-2.5 py-1 text-tremor-default " +
-        "transition-all duration-150 ease-in-out " +
-        (pick.visible && !pick.removing
-          ? "border-tremor-border bg-tremor-background text-tremor-content-strong dark:border-dark-tremor-border dark:bg-dark-tremor-background dark:text-dark-tremor-content-strong"
-          : "border-tremor-border bg-tremor-background text-tremor-content-subtle opacity-60 dark:border-dark-tremor-border dark:bg-dark-tremor-background dark:text-dark-tremor-content-subtle")
-      }
-      style={{
-        opacity: shown ? (pick.visible ? 1 : 0.6) : 0,
-        transform: shown ? "scale(1)" : "scale(0.8)",
+    <div
+      className="relative w-full sm:max-w-[20rem]"
+      ref={root}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          input.current?.focus();
+          setOpen(false);
+        }
       }}
     >
-      <button
-        onClick={onToggle}
-        title={pick.visible ? "Click to hide line" : "Click to show line"}
-        className="shrink-0"
-      >
-        <span
-          className="block h-2 w-2 rounded-full border"
-          style={{
-            backgroundColor: pick.visible ? color : "transparent",
-            borderColor: color,
-          }}
-        />
-      </button>
-      <Link
-        to={`/artist/${encodeURIComponent(pick.name)}`}
-        className="hover:underline"
-      >
-        {pick.name}
-      </Link>
-      <button
-        onClick={onRemove}
-        title="Remove artist"
-        className="text-tremor-content-subtle hover:text-tremor-content-strong dark:text-dark-tremor-content-subtle dark:hover:text-dark-tremor-content-strong"
-      >
-        ×
-      </button>
-    </span>
-  );
-}
-
-/** Search box with a results dropdown for adding artists to the chart. */
-function ArtistPicker({
-  selected,
-  onAdd,
-  start,
-  end,
-  bucket,
-}: {
-  selected: string[];
-  onAdd: (name: string) => void;
-  start?: string;
-  end?: string;
-  bucket?: Bucket;
-}) {
-  const [q, setQ] = useState("");
-  const [results, setResults] = useState<string[]>([]);
-  const [suggestions, setSuggestions] = useState<string[]>([]);
-  const [open, setOpen] = useState(false);
-  const boxRef = useRef<HTMLDivElement>(null);
-
-  // When open with no query, fetch top artists as suggestions.
-  useEffect(() => {
-    if (!open || q.trim()) return;
-    let cancelled = false;
-    fetchTopArtists({ start, end, limit: 20, bucket })
-      .then((a) => !cancelled && setSuggestions(a))
-      .catch(() => !cancelled && setSuggestions([]));
-    return () => {
-      cancelled = true;
-    };
-  }, [open, q, start, end, bucket]);
-
-  // Debounced search when there's a query.
-  useEffect(() => {
-    const term = q.trim();
-    if (!term) {
-      setResults([]);
-      return;
-    }
-    let cancelled = false;
-    const id = setTimeout(() => {
-      searchArtists(term)
-        .then((a) => !cancelled && setResults(a))
-        .catch(() => !cancelled && setResults([]));
-    }, 200);
-    return () => {
-      cancelled = true;
-      clearTimeout(id);
-    };
-  }, [q]);
-
-  // Close the dropdown on outside click.
-  useEffect(() => {
-    function onClick(e: MouseEvent) {
-      if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", onClick);
-    return () => document.removeEventListener("mousedown", onClick);
-  }, []);
-
-  const isSuggesting = !q.trim();
-  const candidates = isSuggesting ? suggestions : results;
-  const visible = candidates.filter((r) => !selected.includes(r));
-
-  return (
-    <div ref={boxRef} className="relative max-w-sm">
       <input
-        type="text"
-        value={q}
-        placeholder="Search artists to add…"
-        onChange={(e) => {
-          setQ(e.target.value);
-          setOpen(true);
-        }}
+        type="search"
+        className="control min-h-11 w-full"
+        placeholder={mode === "albums" ? "Find an album or artist" : "Find an artist"}
+        aria-label={`Search ${mode} to compare`}
+        aria-controls={open ? popup : undefined}
+        ref={input}
+        value={value}
+        maxLength={200}
+        disabled={selected.length >= MAX_SERIES}
+        onChange={(event) => { setValue(event.target.value); setOpen(true); }}
         onFocus={() => setOpen(true)}
-        className="w-full rounded-tremor-small border border-tremor-border bg-tremor-background px-3 py-2 text-tremor-default text-tremor-content-strong placeholder:text-tremor-content-subtle dark:border-dark-tremor-border dark:bg-dark-tremor-background dark:text-dark-tremor-content-strong dark:placeholder:text-dark-tremor-content-subtle"
+        onClick={() => setOpen(true)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" && open) {
+            const first = root.current?.querySelector<HTMLButtonElement>("ul button");
+            if (first) {
+              event.preventDefault();
+              first.focus();
+            }
+          }
+        }}
       />
-      {open && visible.length > 0 && (
-        <ul className="absolute z-10 mt-1 max-h-64 w-full overflow-auto rounded-tremor-small border border-tremor-border bg-tremor-background py-1 shadow-tremor-dropdown dark:border-dark-tremor-border dark:bg-dark-tremor-background">
-          {isSuggesting && (
-            <li className="px-3 py-1 text-tremor-label text-tremor-content-subtle dark:text-dark-tremor-content-subtle">
-              Top artists in range
-            </li>
+      {selected.length >= MAX_SERIES && <p className="mt-1 text-xs text-[var(--muted)]">Remove a selection to add another.</p>}
+      {open && (
+        <div id={popup} className="surface absolute right-0 top-full z-30 mt-1 max-h-64 w-full overflow-auto bg-[var(--panel)] p-1 shadow-lg">
+          {items.length > 0 ? (
+            <ul aria-label={term ? "Search results" : "Suggestions ranked by peak"}>
+              {items.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-sm hover:bg-[var(--paper)] focus-visible:bg-[var(--paper)]"
+                    onClick={() => { onAdd(item); setValue(""); input.current?.focus(); setOpen(false); }}
+                  >
+                    <TrendArtwork mode={mode} item={item} className="h-10 w-10" />
+                    <span className="min-w-0">
+                      <span className="block truncate font-semibold">{item.name}</span>
+                      {item.artist && <span className="block truncate text-xs text-[var(--muted)]">{item.artist}</span>}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p role="status" className="px-3 py-2 text-sm text-[var(--muted)]">
+              {!loaded ? "Searching…" : loaded.failed ? "Suggestions could not load." : "No matches to add."}
+            </p>
           )}
-          {visible.map((name) => (
-            <li key={name}>
-              <button
-                onClick={() => {
-                  onAdd(name);
-                  setQ("");
-                  setResults([]);
-                  setOpen(false);
-                }}
-                className="block w-full truncate px-3 py-1.5 text-left text-tremor-default text-tremor-content-strong hover:bg-tremor-background-muted dark:text-dark-tremor-content-strong dark:hover:bg-dark-tremor-background-muted"
-              >
-                {name}
-              </button>
-            </li>
-          ))}
-        </ul>
+        </div>
       )}
     </div>
   );
