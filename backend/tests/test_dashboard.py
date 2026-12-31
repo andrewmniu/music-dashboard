@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -31,13 +32,17 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
                 ("/assets/not-real", 404, None), ("/../app/main.py", 404, None),
             ]:
                 with self.subTest(path=path):
+                    # An empty GET has one request event. Further reads wait for
+                    # disconnect rather than falsely signalling one during file transfer.
+                    incoming = asyncio.Queue()
+                    incoming.put_nowait({"type": "http.request", "body": b"", "more_body": False})
                     events = []
 
                     async def send(message):
                         events.append(message)
 
                     await app({"type": "http", "method": "GET", "path": path, "headers": [],
-                               "query_string": b"", "root_path": ""}, None, send)
+                               "query_string": b"", "root_path": ""}, incoming.get, send)
                     self.assertEqual(events[0]["status"], status)
                     if body:
                         self.assertEqual(events[1]["body"], body)
