@@ -64,7 +64,7 @@ To run just the synthetic tests without personal files:
 
 ```sh
 set -e
-for method in cohort audio listening metadata compare; do
+for method in cohort audio listening metadata compare review; do
   python3 -m unittest discover -s "agents/proposals/taste/$method"
 done
 ```
