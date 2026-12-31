@@ -59,6 +59,7 @@ export function setSavedPreset(page: DatePage, preset: RangePreset | undefined):
 }
 
 export function defaultRange(page: DatePage, today = pacificToday()): DateRange | undefined {
+  if (page === "history") return undefined;
   if (page === "artists" || page === "albums") return rangeForPreset("6m", today);
-  return rangeForPreset(savedPreset(page) ?? (page === "history" ? "all" : "6m"), today);
+  return rangeForPreset(savedPreset(page) ?? "6m", today);
 }

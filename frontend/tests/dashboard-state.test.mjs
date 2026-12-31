@@ -72,7 +72,7 @@ test("Pacific range endpoints use calendar dates and preserve the six-month conv
   assert.equal(toYMD(range.to), "2026-12-30");
 });
 
-test("saved relative defaults apply per page, with History initially all time", (t) => {
+test("History ignores old presets while Favorites retains its saved range", (t) => {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   const values = new Map();
   Object.defineProperty(globalThis, "localStorage", {
@@ -92,11 +92,10 @@ test("saved relative defaults apply per page, with History initially all time", 
     values.set(`music-dashboard:default-range:${page}`, "1y");
     assert.deepEqual(defaultRange(page), rangeForPreset("6m"));
   }
-  values.clear();
-  assert.equal(setSavedPreset("history", "3m"), true);
-  assert.deepEqual([...values.values()], ["3m"]);
-  assert.deepEqual(defaultRange("history"), rangeForPreset("3m"));
-  assert.deepEqual(defaultRange("favorites"), rangeForPreset("6m"));
-  assert.equal(setSavedPreset("history", undefined), true);
+  values.set("music-dashboard:default-range:history", "3m");
   assert.equal(defaultRange("history"), undefined);
+  assert.equal(setSavedPreset("favorites", "1y"), true);
+  assert.deepEqual(defaultRange("favorites"), rangeForPreset("1y"));
+  assert.equal(setSavedPreset("favorites", undefined), true);
+  assert.deepEqual(defaultRange("favorites"), rangeForPreset("6m"));
 });
