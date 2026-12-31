@@ -10,13 +10,19 @@ interface Props {
 
 function HistoryRow({ play, src }: { play: Play; src?: string | null }) {
   const { track, played_at } = play;
+  const album = track.album ?? "Unknown album";
   return (
-    <li className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 border-b border-[var(--line)] px-1 py-3 last:border-0 md:grid-cols-[auto_minmax(0,1.4fr)_minmax(0,1fr)_minmax(7.5rem,auto)] md:gap-x-4">
-      <Artwork kind="track" name={track.name ?? "Track"} src={src} className="h-11 w-11 shrink-0" />
-      <div className="min-w-0">
+    <li className="flex min-w-0 gap-3 border-t border-[var(--line)] py-3 sm:gap-4 sm:py-4">
+      <Artwork
+        kind="track"
+        name={track.name ?? "Track"}
+        src={src}
+        className="size-24 sm:size-28 lg:size-32"
+      />
+      <div className="flex min-w-0 flex-col gap-0.5">
         <Link
           to={`/track/${encodeURIComponent(track.id)}`}
-          className="entity-link block truncate text-sm font-semibold"
+          className="entity-link line-clamp-2 break-words text-base font-bold leading-5 tracking-tight lg:text-lg lg:leading-6"
           title={track.name ?? undefined}
         >
           {track.name ?? "Unknown track"}
@@ -24,49 +30,36 @@ function HistoryRow({ play, src }: { play: Play; src?: string | null }) {
         {track.artist ? (
           <Link
             to={`/artist/${encodeURIComponent(track.artist)}`}
-            className="entity-link quiet-text block truncate text-xs"
+            className="entity-link truncate text-sm font-medium lg:text-base"
             title={track.artist}
           >
             {track.artist}
           </Link>
-        ) : <p className="quiet-text text-xs">Unknown artist</p>}
-        {track.album_id && track.album && (
-          <Link
-            to={`/album/${encodeURIComponent(track.album_id)}`}
-            className="entity-link quiet-text block truncate text-xs md:hidden"
-            title={track.album}
-          >
-            {track.album}
-          </Link>
-        )}
-      </div>
-
-      <div className="quiet-text hidden min-w-0 truncate text-sm md:block">
+        ) : <p className="quiet-text text-sm">Unknown artist</p>}
         {track.album_id ? (
           <Link
             to={`/album/${encodeURIComponent(track.album_id)}`}
-            className="entity-link"
-            title={track.album ?? undefined}
+            className="entity-link quiet-text truncate text-sm"
+            title={album}
           >
-            {track.album ?? "Unknown album"}
+            {album}
           </Link>
-        ) : track.album ?? "—"}
+        ) : <p className="quiet-text truncate text-sm" title={album}>{album}</p>}
+        <time
+          dateTime={played_at}
+          title={formatAbsolute(played_at)}
+          className="quiet-text mt-auto pt-1 text-xs tabular-nums"
+        >
+          {formatPlayedAt(played_at)}
+        </time>
       </div>
-
-      <time
-        dateTime={played_at}
-        title={formatAbsolute(played_at)}
-        className="quiet-text max-w-[6rem] text-right text-xs tabular-nums md:max-w-none md:text-sm"
-      >
-        {formatPlayedAt(played_at)}
-      </time>
     </li>
   );
 }
 
 export function HistoryList({ plays, artwork }: Props) {
   return (
-    <ul aria-label="Listening history">
+    <ul aria-label="Listening history" className="grid gap-x-8 md:grid-cols-2 lg:gap-x-10">
       {plays.map((play) => (
         <HistoryRow key={play.played_at} play={play} src={artwork[play.track.id]} />
       ))}

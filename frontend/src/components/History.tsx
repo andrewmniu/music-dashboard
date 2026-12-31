@@ -2,11 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import type { DateRange } from "react-day-picker";
 import { useSearchParams } from "react-router-dom";
 import { fetchArtwork, fetchBounds, getJSON, historyURL, peekJSON, type HistoryPage } from "../api";
-import { defaultRange } from "../lib/dates";
+import { defaultRange, pacificToday } from "../lib/dates";
 import { countLabel, parseYMD, toYMD } from "../lib/format";
 import { useViewState } from "../lib/viewState";
 import { HistoryList } from "./HistoryList";
-import { RangeControls } from "./RangeControls";
+import { DateRangeFilter } from "./DateRangeFilter";
 
 function validDay(input: string | null) {
   if (!input || !/^\d{4}-\d{2}-\d{2}$/.test(input)) return;
@@ -38,7 +38,7 @@ function HistoryResults({ url, onPage }: { url: string; onPage: (page: number) =
   }, [data]);
 
   return (
-    <section className="surface min-w-0 px-3 py-2 sm:px-6 sm:py-4" aria-label="Plays">
+    <section className="surface min-w-0 px-3 pb-3 sm:px-5 sm:pb-4" aria-label="Plays">
       {failure && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-2 py-4">
           {data ? "Showing the last saved results. Refresh failed." : "Couldn’t load your listening history."}
@@ -49,12 +49,12 @@ function HistoryResults({ url, onPage }: { url: string; onPage: (page: number) =
         </div>
       )}
       {!data && !failure && (
-        <div role="status" aria-label="Loading history" className="space-y-3 py-3">
-          {Array.from({ length: 8 }, (_, i) => <div key={i} className="skeleton h-14 rounded-lg" />)}
+        <div role="status" aria-label="Loading history" className="grid gap-4 pt-4 md:grid-cols-2">
+          {Array.from({ length: 8 }, (_, i) => <div key={i} className="skeleton h-24 sm:h-28 lg:h-32" />)}
         </div>
       )}
       {data && <>
-        <div className="flex items-baseline justify-between border-b border-[var(--line)] py-3">
+        <div className="flex items-baseline justify-between py-3">
           <h2 className="section-heading">{countLabel(data.total, "play")}</h2>
           <span className="quiet-text text-sm">Newest first</span>
         </div>
@@ -133,13 +133,15 @@ export function History() {
   }, [page, range, start, end, last, setLast]);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="eyebrow mb-2">Track plays</p>
-          <h1 className="page-title">History</h1>
-        </div>
-        <RangeControls page="history" value={range} onChange={(v) => change(v, 1)} earliest={earliest} />
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="page-title">History</h1>
+        <DateRangeFilter
+          value={range}
+          onChange={(v) => change(v, 1)}
+          earliest={earliest ?? new Date(1970, 0, 1)}
+          latest={pacificToday()}
+        />
       </div>
       <HistoryResults key={url} url={url} onPage={(p) => change(range, p)} />
     </div>
