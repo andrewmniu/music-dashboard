@@ -13,7 +13,7 @@ import { toYMD } from "../lib/format";
 import { DateRangeFilter } from "./DateRangeFilter";
 
 interface Props {
-  page: DatePage;
+  page?: DatePage;
   value: DateRange | undefined;
   onChange: (value: DateRange | undefined) => void;
   earliest?: Date;
@@ -32,7 +32,7 @@ function matchingPreset(value: DateRange | undefined, end: Date) {
 
 export function RangeControls({ page, value, onChange, earliest, latest }: Props) {
   const [notice, setNotice] = useState("");
-  const [preferred, setPreferred] = useState(() => savedPreset(page));
+  const [preferred, setPreferred] = useState(() => page && savedPreset(page));
   const today = latest ?? pacificToday();
   const preset = matchingPreset(value, today);
 
@@ -62,37 +62,41 @@ export function RangeControls({ page, value, onChange, earliest, latest }: Props
         earliest={earliest ?? new Date(1970, 0, 1)}
         latest={today}
       />
-      <button
-        className="control disabled:opacity-45"
-        type="button"
-        disabled={!preset || preset === preferred}
-        onClick={() => {
-          if (preset && setSavedPreset(page, preset)) {
-            setPreferred(preset);
-            setNotice("Default saved.");
-          } else {
-            setNotice("This browser could not save the default.");
-          }
-        }}
-      >
-        Make default
-      </button>
-      {preferred && (
-        <button
-          className="control"
-          type="button"
-          onClick={() => {
-            if (setSavedPreset(page, undefined)) {
-              setPreferred(undefined);
-              setNotice("Default reset.");
-              onChange(defaultRange(page));
-            } else {
-              setNotice("This browser could not reset the default.");
-            }
-          }}
-        >
-          Reset default
-        </button>
+      {page && (
+        <>
+          <button
+            className="control disabled:opacity-45"
+            type="button"
+            disabled={!preset || preset === preferred}
+            onClick={() => {
+              if (preset && setSavedPreset(page, preset)) {
+                setPreferred(preset);
+                setNotice("Default saved.");
+              } else {
+                setNotice("This browser could not save the default.");
+              }
+            }}
+          >
+            Make default
+          </button>
+          {preferred && (
+            <button
+              className="control"
+              type="button"
+              onClick={() => {
+                if (setSavedPreset(page, undefined)) {
+                  setPreferred(undefined);
+                  setNotice("Default reset.");
+                  onChange(defaultRange(page));
+                } else {
+                  setNotice("This browser could not reset the default.");
+                }
+              }}
+            >
+              Reset default
+            </button>
+          )}
+        </>
       )}
       {notice && <span role="status" className="text-xs" style={{ color: "var(--muted)" }}>{notice}</span>}
     </div>

@@ -2,15 +2,13 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 
 const pages = [
-  { path: "/artists", label: "Artists" },
-  { path: "/albums", label: "Albums" },
+  { path: "/trends", label: "Trends" },
   { path: "/favorites", label: "Favorites" },
   { path: "/history", label: "History" },
 ];
 
 function activeSection(pathname: string): string {
-  if (pathname === "/" || pathname.startsWith("/artist/")) return "/artists";
-  if (pathname.startsWith("/album/")) return "/albums";
+  if (pathname === "/" || pathname.startsWith("/artist/") || pathname.startsWith("/album/")) return "/trends";
   if (pathname.startsWith("/track/")) return "/history";
   return "/" + pathname.split("/")[1];
 }
@@ -79,7 +77,7 @@ export function Shell({ children }: { children: ReactNode }) {
       </a>
       <header className="shell-header">
         <div className="shell-inner">
-          <Link to="/artists" className="shell-brand">
+          <Link to="/trends" className="shell-brand">
             <span className="record-mark" aria-hidden="true" />
             <span>Listening room</span>
           </Link>

@@ -1,7 +1,7 @@
 import { Link, Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { AlbumDetail } from "./components/AlbumDetail";
 import { ArtistDetail } from "./components/ArtistDetail";
-import { ArtistTrends } from "./components/ArtistTrends";
+import { Trends } from "./components/ArtistTrends";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Favorites } from "./components/Favorites";
 import { History } from "./components/History";
@@ -17,9 +17,12 @@ function Detail({ kind }: { kind: "artist" | "album" | "track" }) {
   return <TrackDetail key={id} spotifyId={id} />;
 }
 
-function Home() {
+function TrendsRedirect({ by }: { by?: "artist" | "album" }) {
   const { search, hash } = useLocation();
-  return <Navigate replace to={{ pathname: "/artists", search, hash }} />;
+  const params = new URLSearchParams(search);
+  if (by === "album") params.set("by", "album");
+  if (by === "artist") params.delete("by");
+  return <Navigate replace to={{ pathname: "/trends", search: params.toString(), hash }} />;
 }
 
 export default function App() {
@@ -28,9 +31,10 @@ export default function App() {
       <ScrollRestoration />
       <ErrorBoundary>
         <Routes>
-          <Route path="/" element={<Home />} />
-          <Route path="/artists" element={<ArtistTrends mode="artists" />} />
-          <Route path="/albums" element={<ArtistTrends mode="albums" />} />
+          <Route path="/" element={<TrendsRedirect />} />
+          <Route path="/artists" element={<TrendsRedirect by="artist" />} />
+          <Route path="/albums" element={<TrendsRedirect by="album" />} />
+          <Route path="/trends" element={<Trends />} />
           <Route path="/history" element={<History />} />
           <Route path="/favorites" element={<Favorites />} />
           <Route path="/favorites/:category" element={<Favorites />} />
@@ -40,7 +44,7 @@ export default function App() {
           <Route path="*" element={
             <section className="surface space-y-4 p-6">
               <h1 className="page-title">Page not found</h1>
-              <Link className="control" to="/artists">View artists</Link>
+              <Link className="control" to="/trends">View trends</Link>
             </section>
           } />
         </Routes>

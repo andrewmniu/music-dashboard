@@ -20,7 +20,7 @@ function AlbumContent({ spotifyId }: { spotifyId: string }) {
     : album?.series ?? [];
 
   if (!album && request.error) {
-    return <DetailFrame fallback="/albums"><DetailError text={request.error} retry={request.retry} /></DetailFrame>;
+    return <DetailFrame fallback="/trends?by=album"><DetailError text={request.error} retry={request.retry} /></DetailFrame>;
   }
 
   const releaseYear = album?.release_date?.slice(0, 4);
@@ -56,7 +56,7 @@ function AlbumContent({ spotifyId }: { spotifyId: string }) {
   );
 
   return (
-    <DetailFrame fallback="/albums">
+    <DetailFrame fallback="/trends?by=album">
       {request.error && <DetailError inline text={request.error} retry={request.retry} />}
       <DetailHero kind="album" name={album?.name} src={album?.image_url} stats={stats} pending={request.pending}>
         {album && (

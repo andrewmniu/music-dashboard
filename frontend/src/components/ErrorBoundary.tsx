@@ -13,7 +13,7 @@ function message(error: unknown): string {
 function ErrorFallback({ error, retry }: { error: unknown; retry: () => void }) {
   return (
     <div className="min-w-0 space-y-5">
-      <BackLink fallback="/artists" />
+      <BackLink fallback="/trends" />
       <section className="surface min-w-0 p-5 sm:p-6" role="alert">
         <h1 className="section-heading">Couldn’t open this page</h1>
         <p className="quiet-text mt-2 break-words text-sm">{message(error)}</p>

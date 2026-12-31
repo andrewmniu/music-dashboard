@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import type { DateRange } from "react-day-picker";
 import {
@@ -92,10 +92,9 @@ function rangeQuery(range: DateRange | undefined) {
   return params;
 }
 
-function pageSearch(range: DateRange | undefined, page = 1) {
+function rangeSearch(range: DateRange | undefined) {
   const params = rangeQuery(range);
   if (!params.size) params.set("range", "all");
-  if (page > 1) params.set("page", String(page));
   return `?${params}`;
 }
 
@@ -117,6 +116,26 @@ function useRanking<T>(url: string) {
     error: current?.error,
     retry: () => setAttempt((n) => n + 1),
   };
+}
+
+function FavoriteTile({ item, rank, detailed = false }: { item: RankedItem; rank: number; detailed?: boolean }) {
+  return (
+    <li className="favorite-tile">
+      <Link to={item.href} className={detailed ? "favorite-tile-link surface" : "favorite-tile-link"}>
+        <Artwork kind={item.kind} src={item.image} name={item.name}
+          className={`favorite-tile-art ${item.kind === "artist" ? "favorite-portrait" : ""}`} />
+        <div className="favorite-tile-caption">
+          <span className="favorite-rank" aria-label={`Rank ${rank}`}>{formatCount(rank)}</span>
+          <div className="favorite-tile-copy">
+            <span className="favorite-name" title={item.name}>{item.name}</span>
+            {item.artist && <span className="favorite-detail" title={item.artist}>{item.artist}</span>}
+            <span className={detailed ? "favorite-ranking-count" : "favorite-detail"}>{item.count}</span>
+            {detailed && item.secondary && <span className="favorite-detail">{item.secondary}</span>}
+          </div>
+        </div>
+      </Link>
+    </li>
+  );
 }
 
 function FavoriteRow({
@@ -204,20 +223,7 @@ function FavoriteRow({
           onKeyDown={onArrowKey}
         >
           {items ? items.map(rankedItem).map((item, index) => (
-            <li key={item.id} className="favorite-tile">
-              <Link to={item.href} className="favorite-tile-link">
-                <Artwork kind={item.kind} src={item.image} name={item.name}
-                  className={`favorite-tile-art ${item.kind === "artist" ? "favorite-portrait" : ""}`} />
-                <div className="favorite-tile-caption">
-                  <span className="favorite-rank" aria-label={`Rank ${index + 1}`}>{index + 1}</span>
-                  <div className="favorite-tile-copy">
-                    <span className="favorite-name" title={item.name}>{item.name}</span>
-                    {item.artist && <span className="favorite-detail" title={item.artist}>{item.artist}</span>}
-                    <span className="favorite-detail">{item.count}</span>
-                  </div>
-                </div>
-              </Link>
-            </li>
+            <FavoriteTile key={item.id} item={item} rank={index + 1} />
           )) : Array.from({ length: 6 }, (_, index) => (
             <li key={index} aria-hidden="true" className="favorite-tile">
               <div className="favorite-tile-art skeleton" />
@@ -230,66 +236,99 @@ function FavoriteRow({
   );
 }
 
-function FavoriteRanking({
-  category,
-  range,
-  page,
-}: {
-  category: Category;
-  range: DateRange | undefined;
-  page: number;
-}) {
-  const params = rangeQuery(range);
-  params.set("page", String(page));
-  params.set("per_page", String(PAGE_SIZE));
-  const { data, error, retry } = useRanking<RankingPage>(`/api/favorites/${category}?${params}`);
-  const firstRank = (page - 1) * PAGE_SIZE + 1;
+function useGridColumns() {
+  const grid = useRef<HTMLOListElement>(null);
+  const [columns, setColumns] = useState(1);
+
+  useLayoutEffect(() => {
+    const list = grid.current;
+    if (!list) return;
+    const measure = () => {
+      // auto-fill resolves to one pixel width per column, even before cards arrive.
+      const tracks = getComputedStyle(list).gridTemplateColumns;
+      setColumns(tracks.split(/\s+/).length);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, []);
+
+  return { grid, columns };
+}
+
+function FavoriteRanking({ category, query }: { category: Category; query: string }) {
+  const { grid, columns } = useGridColumns();
+  const end = useRef<HTMLDivElement>(null);
+  // Restore the grid depth on Back without persisting any listening data.
+  const [depth, setDepth] = useViewState(`favorites:depth:${category}:${query}`, 1, { restoreLast: false });
+  const [pages, setPages] = useState<RankingPage[]>([]);
+  const [error, setError] = useState<string>();
+  const last = pages.at(-1);
+  const hasMore = !last || (last.page < last.pages && last.items.length > 0);
+  const loading = !error && hasMore && pages.length < depth;
+  const nextPage = pages.length + 1;
+
+  useEffect(() => {
+    if (!loading) return;
+    const params = new URLSearchParams(query);
+    params.set("page", String(nextPage));
+    params.set("per_page", String(PAGE_SIZE));
+    let active = true;
+    getJSON<RankingPage>(`/api/favorites/${category}?${params}`).then(
+      (page) => {
+        if (active) setPages((previous) => [...previous, page]);
+      },
+      (reason: unknown) => {
+        if (active) setError(reason instanceof Error ? reason.message : String(reason));
+      },
+    );
+    return () => { active = false; };
+  }, [category, query, nextPage, loading]);
+
+  useEffect(() => {
+    const target = end.current;
+    if (!target || !hasMore || loading || error || !window.IntersectionObserver) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setDepth(nextPage);
+    }, { rootMargin: "0px 0px 500px" });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [hasMore, loading, error, nextPage, setDepth]);
+
+  const cards = useMemo(() => {
+    // A live ranking can shift between requests. Keep the first occurrence of each card.
+    const items = new Map<string, RankedItem>();
+    for (const page of pages) {
+      for (const favorite of page.items) {
+        const item = rankedItem(favorite);
+        if (!items.has(item.id)) items.set(item.id, item);
+      }
+    }
+    return Array.from(items.values(), (item, index) => (
+      <FavoriteTile key={item.id} item={item} rank={index + 1} detailed />
+    ));
+  }, [pages]);
+
+  // Keep API offsets stable on resize. Hold any partial row for the next batch.
+  const visibleCount = hasMore ? cards.length - (cards.length % columns) : cards.length;
+
   return (
     <div className="favorite-ranking">
-      {error && <RankingError error={error} onRetry={retry} />}
-      {data && data.items.length === 0 && (
-        <p className="favorite-empty surface">
-          {data.total === 0 ? `No ${category} in this date range.` : "This page is outside the ranking."}
-        </p>
-      )}
-      {data && data.items.length > 0 && (
-        <ol start={firstRank} className="favorite-ranking-list surface">
-          {data.items.map(rankedItem).map((item, index) => (
-            <li key={item.id}>
-              <Link to={item.href} className="favorite-ranking-link">
-                <span className="favorite-rank" aria-label={`Rank ${firstRank + index}`}>
-                  {formatCount(firstRank + index)}
-                </span>
-                <Artwork kind={item.kind} src={item.image} name={item.name}
-                  className={`favorite-ranking-art ${item.kind === "artist" ? "favorite-portrait" : ""}`} />
-                <div className="favorite-tile-copy">
-                  <span className="favorite-name">{item.name}</span>
-                  {item.artist && <span className="favorite-detail">{item.artist}</span>}
-                </div>
-                <div className="favorite-ranking-count">
-                  <span>{item.count}</span>
-                  {item.secondary && <span className="favorite-detail">{item.secondary}</span>}
-                </div>
-              </Link>
-            </li>
-          ))}
-        </ol>
-      )}
-      {!data && !error && <p className="favorite-empty surface" role="status">Loading ranking…</p>}
-      {data && data.total > 0 && (
-        <nav aria-label="Ranking pages" className="favorite-pagination">
+      <ol ref={grid} className="favorite-ranking-list" aria-busy={loading}>
+        {cards.slice(0, visibleCount)}
+      </ol>
+      {last && !cards.length && <p className="favorite-empty surface">No {category} in this date range.</p>}
+      {error ? <RankingError error={error} onRetry={() => setError(undefined)} /> : (
+        <div ref={end} className="favorite-ranking-end">
           <span className="favorite-detail" role="status">
-            Page {formatCount(Math.min(page, data.pages))} of {formatCount(data.pages)} · {formatCount(data.total)} {category}
+            {loading ? `Loading ${last ? "more " : ""}${category}…` : last && last.total > 0 &&
+              `${formatCount(visibleCount)} of ${formatCount(last.total)} ${category}`}
           </span>
-          <div className="favorite-shelf-actions">
-            {page > 1 && (
-              <Link className="control" to={pageSearch(range, Math.min(page - 1, data.pages))}>Previous</Link>
-            )}
-            {page < data.pages && (
-              <Link className="control" to={pageSearch(range, page + 1)}>Next</Link>
-            )}
-          </div>
-        </nav>
+          {hasMore && !loading && !window.IntersectionObserver && (
+            <button className="control" type="button" onClick={() => setDepth(nextPage)}>Load more</button>
+          )}
+        </div>
       )}
     </div>
   );
@@ -313,7 +352,7 @@ function FavoriteShelves({ range }: { range: DateRange | undefined }) {
       {error && <RankingError error={error} onRetry={retry} />}
       {(!error || data) && CATEGORIES.map((category) => (
         <FavoriteRow key={category} category={category}
-          items={data?.[`top_${category}`]} href={`/favorites/${category}${pageSearch(range)}`} />
+          items={data?.[`top_${category}`]} href={`/favorites/${category}${rangeSearch(range)}`} />
       ))}
     </div>
   );
@@ -329,8 +368,7 @@ export function Favorites() {
   const [bounds, setBounds] = useState<Bounds | undefined>(() => peekJSON("/api/history/bounds"));
   const hasRangeQuery = ["start", "end", "range"].some((key) => params.has(key));
   const range = queryRange(params, storedRange);
-  const rawPage = Number(params.get("page"));
-  const page = Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+  const rankingQuery = rangeQuery(range).toString();
   const today = pacificToday();
 
   useEffect(() => {
@@ -342,7 +380,7 @@ export function Favorites() {
   }, []);
 
   function onRangeChange(next: DateRange | undefined) {
-    if (category || hasRangeQuery) setParams(pageSearch(next), { replace: true });
+    if (category || hasRangeQuery) setParams(rangeSearch(next), { replace: true });
     else setStoredRange(next);
   }
 
@@ -359,13 +397,15 @@ export function Favorites() {
     <section className="favorites-page" aria-label={category ? TITLES[category] : "Favorites"}>
       <header className="favorite-page-top">
         <div>
-          {category && <Link className="favorite-see-all favorite-overview-link" to={`/favorites${pageSearch(range)}`}>‹ Favorites</Link>}
+          {category && <Link className="favorite-see-all favorite-overview-link" to={`/favorites${rangeSearch(range)}`}>‹ Favorites</Link>}
           <h1 className="page-title">{category ? TITLES[category] : "Favorites"}</h1>
         </div>
         <RangeControls page="favorites" value={range} onChange={onRangeChange}
           earliest={bounds?.earliest ? parseYMD(bounds.earliest) : undefined} latest={today} />
       </header>
-      {category ? <FavoriteRanking category={category} range={range} page={page} /> : <FavoriteShelves range={range} />}
+      {category ? (
+        <FavoriteRanking key={`${category}:${rankingQuery}`} category={category} query={rankingQuery} />
+      ) : <FavoriteShelves range={range} />}
     </section>
   );
 }

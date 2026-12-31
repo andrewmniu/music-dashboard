@@ -24,6 +24,9 @@ def _bucket_for_span(days: int) -> str:
 
 def _bucket_seq(first: date, last: date, bucket: str) -> list[date]:
     """Continuous bucket-start dates from first..last for the given unit."""
+    # A forced daily bucket over arbitrary dates must never allocate millions of points.
+    if (last - first).days > 36525 or last.year == 9999:
+        raise HTTPException(422, "Choose a date range of at most 100 years")
     out: list[date] = []
     if bucket == "month":
         y, m = first.year, first.month
@@ -101,7 +104,7 @@ def artist_trends(
     end: date | None = Query(None, description="inclusive local end date"),
     limit: int = Query(8, ge=1, le=20, description="top-N count when no artists given"),
     artists: list[str] | None = Query(
-        None, description="artists to plot (repeatable param; overrides top-N)"
+        None, max_length=25, description="artists to plot (repeatable param; overrides top-N)"
     ),
     bucket: str | None = Query(
         None, description="force 'day'|'week'|'month' (else auto from span)"

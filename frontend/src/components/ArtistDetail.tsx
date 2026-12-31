@@ -22,11 +22,11 @@ function ArtistContent({ name }: { name: string }) {
   const series = chart.data;
 
   if (!artist && request.error) {
-    return <DetailFrame fallback="/artists"><DetailError text={request.error} retry={request.retry} /></DetailFrame>;
+    return <DetailFrame fallback="/trends"><DetailError text={request.error} retry={request.retry} /></DetailFrame>;
   }
 
   return (
-    <DetailFrame fallback="/artists">
+    <DetailFrame fallback="/trends">
       {request.error && <DetailError inline text={request.error} retry={request.retry} />}
       <DetailHero kind="artist" name={artist?.name} src={artist?.image_url} pending={request.pending}>
         {artist && (

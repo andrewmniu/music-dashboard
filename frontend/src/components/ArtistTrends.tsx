@@ -1,25 +1,26 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import {
   CartesianGrid,
   Line,
   LineChart,
-  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
 import type { DateRange } from "react-day-picker";
-import { fetchBounds, getJSON, peekJSON, type ArtistTrends as ArtistResponse, type Bounds, type Bucket } from "../api";
+import { fetchBounds, peekJSON, type ArtistTrends as ArtistResponse, type Bounds, type Bucket } from "../api";
 import { defaultRange, pacificToday } from "../lib/dates";
 import { countLabel, formatCount, parseYMD, toYMD } from "../lib/format";
 import {
   bucketFor,
   countAt,
-  completeTrendPoints,
+  trendStats,
   normalizeSeries,
+  loadTrendSeries,
   seriesURL,
+  seriesIdsForRequest,
   searchSeries,
   suggestSeries,
   zoomTrendRange,
@@ -33,8 +34,15 @@ import { useViewState } from "../lib/viewState";
 import { Artwork } from "./Artwork";
 import { RangeControls } from "./RangeControls";
 
-const MAX_SERIES = 20;
-const COLORS = ["#e65132", "#5479bd", "#258571", "#9763b0", "#bb7816", "#3b829f", "#be4d75", "#75862c"];
+// Each chart stroke doubles as the card fill. Pair it with contrasting text.
+const COLORS = [
+  ["#cf391f", "#fff"], ["#2369de", "#fff"], ["#007b56", "#fff"], ["#943acf", "#fff"], ["#bd8300", "#000"],
+  ["#cf2678", "#fff"], ["#0099b5", "#000"], ["#778b13", "#000"], ["#a3532e", "#fff"], ["#605af0", "#fff"],
+  ["#db7112", "#000"], ["#148aa0", "#000"], ["#ba378e", "#fff"], ["#49983b", "#000"], ["#a27846", "#000"],
+  ["#bc384e", "#fff"], ["#2c90df", "#000"], ["#885791", "#fff"], ["#008b84", "#000"], ["#6e6e72", "#fff"],
+].map(([backgroundColor, color]) => ({ backgroundColor, color }));
+const MAX_SERIES = COLORS.length;
+
 const shortDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
 const longDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
 const monthDate = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric" });
@@ -91,23 +99,43 @@ function useTrendBounds() {
   return bounds;
 }
 
-export function ArtistTrends({ mode = "artists" }: { mode?: TrendMode }) {
-  // React Router can render the same component type across these two routes.
-  // A key keeps their transient requests, search controls, and chart focus separate.
+export function Trends() {
+  const [params] = useSearchParams();
+  const mode = params.get("by") === "album" ? "albums" : "artists";
+  // Reset transient requests, search controls and chart focus when switching modes.
   return <TrendPage key={mode} mode={mode} />;
 }
 
 function TrendPage({ mode }: { mode: TrendMode }) {
   const [params, setParams] = useSearchParams();
-  const [stored, setStored] = useViewState<TrendRange>(`trend-range:${mode}`, () => toQuery(defaultRange(mode)));
+  const { state } = useLocation();
+  const otherQuery = state?.otherTrendQuery;
+  function switchMode(next: string) {
+    // Bookmark dates belong to one mode. Restore its query on the return trip.
+    const target = new URLSearchParams(otherQuery);
+    if (next === "albums") target.set("by", "album");
+    else target.delete("by");
+    setParams(target, { state: { otherTrendQuery: params.toString() } });
+  }
+
+  // A fresh album view starts at six months. Preserve edits when switching within Trends.
+  const [override, setOverride] = useViewState<TrendRange | null>(
+    `trend-filter:${mode}`, null, { restoreLast: mode !== "albums" || otherQuery !== undefined },
+  );
   const [picks, setPicks] = useViewState<Pick[] | null>(`trend-picks:${mode}`, null);
-  const [focused, setFocused] = useState<string>();
-  const [selectedDay, setSelectedDay] = useState<string>();
+  const [pinned, setPinned] = useState<string>();
+  const [hovered, setHovered] = useState<string>();
   const [draft, setDraft] = useState<DateRange>();
-  const [retry, setRetry] = useState(0);
-  const [result, setResult] = useState<{ key: string; data?: TrendData; error?: string }>();
+  const [result, setResult] = useState<{
+    key: string;
+    data: TrendData;
+    loaded?: { range: string; ids: string[] };
+  }>();
+  const [failure, setFailure] = useState<{ key: string; message: string }>();
   const bounds = useTrendBounds();
   const today = useMemo(() => pacificToday(), []);
+  const sixMonths = toQuery(defaultRange(mode, today));
+  const stored = override ?? sixMonths;
   const unit = mode === "artists" ? "play" : "listen";
   const entity = mode === "artists" ? "artist" : "album";
 
@@ -118,19 +146,20 @@ function TrendPage({ mode }: { mode: TrendMode }) {
   const start = validUrl ? urlStart : allTime ? undefined : stored.start;
   const end = validUrl ? urlEnd : allTime ? undefined : stored.end;
   const bucket = bucketFor(start ?? bounds?.earliest, end ?? toYMD(today));
-  const idsKey = JSON.stringify(picks?.map(({ item }) => item.id).sort() ?? []);
+  const ids = useMemo(() => picks?.map(({ item }) => item.id).sort() ?? [], [picks]);
   const needsSeed = picks === null;
-  const needsData = needsSeed || idsKey !== "[]";
-  // A cached series must match the range, bucket and complete set of IDs.
+  const needsData = needsSeed || ids.length > 0;
+  const rangeKey = JSON.stringify([mode, start, end, bucket]);
+  const requestIds = seriesIdsForRequest(ids, rangeKey, result?.loaded);
   const url = needsSeed || !needsData ? undefined
-    : seriesURL(mode, { start, end, bucket }, JSON.parse(idsKey) as string[]);
-  const requestKey = url ?? JSON.stringify([mode, start, end, bucket]);
+    : seriesURL(mode, { start, end, bucket }, requestIds);
+  const requestKey = url ?? rangeKey;
   const cached = url && peekJSON<TrendData | ArtistResponse>(url);
   const snapshot = useMemo(() => cached ? normalizeSeries(cached) : undefined, [cached]);
 
   useEffect(() => {
     let current = true;
-    if (!needsData) return;
+    if (!needsData || result?.key === requestKey || failure?.key === requestKey) return;
     const range = { start, end, bucket };
 
     async function load() {
@@ -145,21 +174,31 @@ function TrendPage({ mode }: { mode: TrendMode }) {
           }
           return;
         }
-        const data = normalizeSeries(await getJSON<TrendData | ArtistResponse>(url));
-        if (current) setResult({ key: requestKey, data });
+        const previous = result?.loaded?.range === rangeKey
+          ? { ids: result.loaded.ids, data: result.data } : undefined;
+        const data = await loadTrendSeries(mode, range, requestIds, previous);
+        if (current) {
+          setFailure(undefined);
+          setResult({ key: requestKey, data, loaded: { range: rangeKey, ids: requestIds } });
+        }
       } catch (error) {
-        if (current) setResult({
+        if (current) setFailure({
           key: requestKey,
-          error: error instanceof Error ? error.message : "The chart could not load.",
+          message: error instanceof Error ? error.message : "The chart could not load.",
         });
       }
     }
     void load();
     return () => { current = false; };
-  }, [mode, start, end, bucket, needsData, url, requestKey, retry, setPicks]);
+  }, [mode, start, end, bucket, needsData, url, requestKey, rangeKey, requestIds, result, failure, setPicks]);
 
-  const data = needsData && result?.key === requestKey ? result.data ?? snapshot : snapshot;
-  const error = needsData && result?.key === requestKey ? result.error : undefined;
+  // Commit the new axes, points and card totals together. Keep the last plot
+  // mounted during a range change, including a failed refresh and its retry.
+  const matching = result?.key === requestKey ? result.data : snapshot;
+  const data = needsData ? matching ?? result?.data : undefined;
+  const error = needsData && failure?.key === requestKey ? failure.message : undefined;
+  const updating = needsData && !matching && !error;
+  const chartIds = matching ? requestIds : result?.loaded?.ids ?? [];
   const displayedFrom = start ?? (end ? bounds?.earliest ?? end : undefined);
   const dateValue = draft ?? (displayedFrom
     ? { from: parseYMD(displayedFrom), to: end ? parseYMD(end) : today }
@@ -167,7 +206,7 @@ function TrendPage({ mode }: { mode: TrendMode }) {
   const chartRef = useRef<HTMLDivElement>(null);
 
   function applyRange(range: TrendRange) {
-    setStored(range);
+    setOverride(range.start === sixMonths.start && range.end === sixMonths.end ? null : range);
     if (params.has("start") || params.has("end") || allTime) {
       const updated = new URLSearchParams(params);
       updated.delete("start");
@@ -176,9 +215,8 @@ function TrendPage({ mode }: { mode: TrendMode }) {
       if (range.start) updated.set("start", range.start);
       if (range.end) updated.set("end", range.end);
       if (!range.start && !range.end) updated.set("range", "all");
-      setParams(updated, { replace: true });
+      setParams(updated, { replace: true, state });
     }
-    setSelectedDay(undefined);
   }
 
   function changeRange(value: DateRange | undefined) {
@@ -225,11 +263,15 @@ function TrendPage({ mode }: { mode: TrendMode }) {
   }, []);
 
   const points = data?.points ?? [];
-  const rotation = data && bounds ? completeTrendPoints(data, { start, end }, bounds, today) : [];
-  const visible = picks?.filter((pick) => pick.visible) ?? [];
-  const readout = points.find((point) => point.date === selectedDay);
+  const visible = picks?.filter((pick) => pick.visible && chartIds.includes(pick.item.id)) ?? [];
+  // A pointer preview temporarily overrides a highlight pinned by click or tap.
+  const highlighted = visible.some(({ item }) => item.id === hovered) ? hovered : pinned;
+  // Draw the highlighted stroke last so shared stretches stay readable.
+  const lines = highlighted
+    ? visible.sort((a, b) => Number(a.item.id === highlighted) - Number(b.item.id === highlighted))
+    : visible;
   const actualBucket = data?.bucket ?? bucket;
-  const loading = needsData && !data && !error;
+  const loading = updating && !data;
   const hasActivity = points.some((point) => visible.some(({ item }) => countAt(point, item.id) > 0));
 
   function addSeries(item: TrendItem) {
@@ -237,32 +279,46 @@ function TrendPage({ mode }: { mode: TrendMode }) {
       const existing = previous ?? [];
       if (existing.length >= MAX_SERIES || existing.some((pick) => pick.item.id === item.id)) return existing;
       const color = COLORS.findIndex((_, i) => !existing.some((pick) => pick.color === i));
-      return [...existing, { item, color: color < 0 ? existing.length % COLORS.length : color, visible: true }];
+      return [...existing, { item, color, visible: true }];
     });
   }
 
-  function moveReadout(offset: number) {
-    const current = points.findIndex((point) => point.date === selectedDay);
-    const index = current < 0 ? points.length - 1 : Math.min(points.length - 1, Math.max(0, current + offset));
-    setSelectedDay(points[index]?.date);
-  }
-
   return (
-    <div className="min-w-0 space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="page-title">Listening by {entity}</h1>
-          <p className="mt-2 text-sm text-[var(--muted)]">
-            {mode === "artists" ? "Track plays" : "Detected album listens"}
-            {actualBucket && ` per ${actualBucket}`}
-          </p>
-        </div>
-        <RangeControls page={mode} value={dateValue} onChange={changeRange} earliest={bounds && parseYMD(bounds.earliest)} latest={today} />
+    <div className="trend-page min-w-0 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="page-title" aria-label={`Listening by ${entity}`}>
+          Listening by{" "}
+          <span className="relative inline-flex items-center text-[var(--accent)]">
+            <select
+              aria-label="Listening by"
+              className="trend-mode"
+              value={mode}
+              onChange={(event) => switchMode(event.target.value)}
+            >
+              <option value="artists">artist</option>
+              <option value="albums">album</option>
+            </select>
+            <svg aria-hidden="true" className="pointer-events-none absolute right-0" width="0.6em" height="0.6em" viewBox="0 0 16 16" fill="none">
+              <path d="m3 6 5 5 5-5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>
+        </h1>
+        <RangeControls value={dateValue} onChange={changeRange} earliest={bounds && parseYMD(bounds.earliest)} latest={today} />
       </div>
 
-      <section aria-label={`${entity} listening chart`} className="surface min-w-0 p-3 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-1">
-          <h2 className="text-sm font-semibold">Listening over time</h2>
+      <section aria-label={`${entity} listening chart`} className="surface min-w-0 p-3">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3">
+            <h2 className="text-sm font-semibold">
+              {mode === "artists" ? "Track plays" : "Detected album listens"}
+              {actualBucket && ` per ${actualBucket}`}
+            </h2>
+            {updating && data && (
+              <span role="status" className="text-xs text-[var(--muted)]">
+                {result?.loaded?.range === rangeKey ? "Adding lines…" : "Updating range…"}
+              </span>
+            )}
+          </div>
           <div className="flex items-center gap-2">
             <button type="button" className="control min-h-10 min-w-10" disabled={!minDay} aria-label="Zoom out" onClick={() => zoomRange(1.5)}>−</button>
             <button type="button" className="control min-h-10 min-w-10" disabled={!minDay} aria-label="Zoom in" onClick={() => zoomRange(0.67)}>+</button>
@@ -272,29 +328,26 @@ function TrendPage({ mode }: { mode: TrendMode }) {
         {error && data && (
           <div role="alert" className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
             <span>Showing the last chart. Refresh failed.</span>
-            <button className="control" onClick={() => { setResult(undefined); setRetry((n) => n + 1); }}>Retry</button>
+            <button className="control" onClick={() => setFailure(undefined)}>Retry</button>
           </div>
         )}
-        <div ref={chartRef} className="min-w-0">
+        <div ref={chartRef} aria-busy={updating} className="min-w-0">
           {loading ? (
-            <div role="status" className="my-4 grid h-60 place-items-center rounded-2xl bg-[var(--paper)] text-sm text-[var(--muted)] motion-safe:animate-pulse sm:h-80">
+            <div role="status" className="trend-plot grid place-items-center rounded-2xl bg-[var(--paper)] text-sm text-[var(--muted)] motion-safe:animate-pulse">
               Loading chart…
             </div>
           ) : error && !data ? (
-            <div role="alert" className="grid min-h-60 place-content-center justify-items-center gap-3 text-center text-sm sm:min-h-80">
+            <div role="alert" className="trend-plot grid place-content-center justify-items-center gap-3 text-center text-sm">
               <p>{error}</p>
-              <button type="button" className="control" onClick={() => { setResult(undefined); setRetry((n) => n + 1); }}>Retry</button>
+              <button type="button" className="control" onClick={() => setFailure(undefined)}>Retry</button>
             </div>
           ) : hasActivity && actualBucket ? (
-            <div className="mt-3 h-[260px] w-full sm:h-[350px]">
+            <div className="trend-plot w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart
                   accessibilityLayer
                   data={points}
                   margin={{ top: 12, right: 16, left: 0, bottom: 0 }}
-                  onClick={(state) => {
-                    if (typeof state?.activeLabel === "string") setSelectedDay(state.activeLabel);
-                  }}
                 >
                   <CartesianGrid vertical={false} stroke="var(--line)" />
                   <XAxis
@@ -308,6 +361,7 @@ function TrendPage({ mode }: { mode: TrendMode }) {
                   />
                   <YAxis width={38} allowDecimals={false} tick={{ fontSize: 11, fill: "var(--muted)" }} tickLine={false} axisLine={false} />
                   <Tooltip
+                    itemSorter={({ value }) => -Number(value)}
                     position={{ y: 8 }}
                     contentStyle={{ background: "var(--panel)", border: "1px solid var(--line)", borderRadius: 12, fontSize: 12, maxWidth: "min(17rem, 60vw)", whiteSpace: "normal" }}
                     labelStyle={{ color: "var(--ink)", fontWeight: 700 }}
@@ -315,15 +369,16 @@ function TrendPage({ mode }: { mode: TrendMode }) {
                     labelFormatter={(day: string) => labelDate(day, actualBucket, true)}
                     formatter={(value: number, name: string) => [countLabel(value, unit), name]}
                   />
-                  {readout && <ReferenceLine x={readout.date} stroke="var(--muted)" strokeDasharray="4 4" />}
-                  {visible.map(({ item, color }) => (
+                  {lines.map(({ item, color }) => (
                     <Line
                       key={item.id}
                       name={item.artist ? `${item.name} · ${item.artist}` : item.name}
                       dataKey={(point: TrendData["points"][number]) => countAt(point, item.id)}
-                      stroke={COLORS[color]}
-                      strokeWidth={focused === item.id ? 3.6 : 2.4}
-                      opacity={focused && focused !== item.id ? 0.35 : 1}
+                      stroke={COLORS[color].backgroundColor}
+                      type="monotoneX"
+                      strokeLinecap="round"
+                      strokeWidth={highlighted === item.id ? 4 : 2.4}
+                      opacity={highlighted && highlighted !== item.id ? 0.18 : 1}
                       dot={points.length === 1}
                       activeDot={{ r: 4 }}
                       isAnimationActive={false}
@@ -333,100 +388,103 @@ function TrendPage({ mode }: { mode: TrendMode }) {
               </ResponsiveContainer>
             </div>
           ) : (
-            <p role="status" className="grid min-h-52 place-items-center px-4 text-center text-sm text-[var(--muted)] sm:min-h-80">
+            <p role="status" className="trend-plot grid place-items-center px-4 text-center text-sm text-[var(--muted)]">
               {visible.length
                 ? `No ${unit}s for the selected ${mode} in this range.`
-                : `Show a selected ${entity} or add one to compare.`}
+                : picks?.length
+                  ? `Show a selected ${entity} or add one to compare.`
+                  : `Add an ${entity} to the chart.`}
             </p>
           )}
         </div>
-
-        {hasActivity && actualBucket && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] px-1 pt-3">
-            <p className="text-sm text-[var(--muted)]">
-              {readout ? labelDate(readout.date, actualBucket, true) : `Inspect a ${actualBucket}`}
-            </p>
-            <div className="flex items-center gap-2" aria-label="Inspect chart values">
-              <button className="control min-h-10 min-w-10" type="button" aria-label={`Previous ${actualBucket}`} disabled={readout?.date === points[0]?.date} onClick={() => moveReadout(-1)}>‹</button>
-              <button className="control min-h-10 min-w-10" type="button" aria-label={`Next ${actualBucket}`} disabled={readout?.date === points.at(-1)?.date} onClick={() => moveReadout(1)}>›</button>
-              {readout && <button className="control min-h-10" type="button" onClick={() => setSelectedDay(undefined)}>Clear</button>}
-            </div>
-          </div>
-        )}
       </section>
 
-      <section aria-labelledby="trend-series-label" className="surface min-w-0 p-4 sm:p-6">
+      <section aria-labelledby="trend-series-label" className="min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+          <div className="flex items-center gap-3">
             <h2 id="trend-series-label" className="section-heading">Compare {mode}</h2>
-            <p className="mt-1 text-xs text-[var(--muted)]">
-              {rotation.length >= 2 ? "In rotation counts complete periods only." : `Suggested by peak ${unit}s in the range.`}
-            </p>
+            <button
+              type="button"
+              className="min-h-10 text-sm font-semibold text-[var(--accent)] hover:underline disabled:opacity-50 disabled:no-underline"
+              disabled={!picks?.length}
+              onClick={() => {
+                setPinned(undefined);
+                setHovered(undefined);
+                setFailure(undefined);
+                setPicks([]);
+              }}
+            >
+              Clear all
+            </button>
           </div>
           <TrendPicker mode={mode} selected={(picks ?? []).map(({ item }) => item.id)} query={{ start, end, bucket }} onAdd={addSeries} />
         </div>
 
         {picks && picks.length > 0 && (
-          <ul className="mt-4 grid gap-2 lg:grid-cols-2">
+          <ul className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {picks.map(({ item, color, visible: isVisible }) => {
-              const count = points.reduce((sum, point) => sum + countAt(point, item.id), 0);
-              const peak = points.reduce((maximum, point) => Math.max(maximum, countAt(point, item.id)), 0);
-              const active = rotation.filter((point) => countAt(point, item.id) > 0).length;
-              const rotationTotal = rotation.reduce((sum, point) => sum + countAt(point, item.id), 0);
-              const countText = readout
-                ? countLabel(countAt(readout, item.id), unit)
-                : rotation.length >= 2
-                  ? `${formatCount(active)} of ${formatCount(rotation.length)} ${actualBucket}s · ${countLabel(rotationTotal, unit)}`
-                  : data ? countLabel(count, unit) : null;
+              const hasCounts = data && chartIds.includes(item.id);
+              const stats = hasCounts ? trendStats(points, item.id) : null;
+              const countText = stats
+                ? `${countLabel(stats.total, unit)} · Peak ${formatCount(stats.peak)}/${actualBucket}`
+                : null;
+              const name = item.artist ? `${item.name} · ${item.artist}` : item.name;
 
               return (
-                <li key={item.id} className="flex min-w-0 items-center gap-2 rounded-2xl border border-[var(--line)] p-2.5">
-                  <TrendArtwork mode={mode} item={item} imageUrls={data?.image_urls} className="h-12 w-12 sm:h-14 sm:w-14" />
+                <li
+                  key={item.id}
+                  className="trend-card relative isolate flex min-w-0 items-center gap-1.5 rounded-xl p-2 xl:gap-2"
+                  style={isVisible ? COLORS[color] : undefined}
+                  onPointerEnter={(event) => {
+                    if (event.pointerType !== "touch" && isVisible) setHovered(item.id);
+                  }}
+                  onPointerLeave={() => setHovered(undefined)}
+                  onPointerCancel={() => setHovered(undefined)}
+                >
+                  {/* The card background is a native toggle. Keep links and actions above it. */}
+                  <button
+                    type="button"
+                    aria-label={`Show ${name} on chart`}
+                    aria-pressed={isVisible}
+                    className="absolute inset-0 z-10 cursor-pointer rounded-xl"
+                    onClick={() => {
+                      if (pinned === item.id) setPinned(undefined);
+                      setPicks((previous) => previous?.map((pick) => pick.item.id === item.id ? { ...pick, visible: !pick.visible } : pick) ?? []);
+                    }}
+                  />
+                  <TrendArtwork mode={mode} item={item} imageUrls={data?.image_urls} className="h-12 w-12" />
                   <div className="min-w-0 flex-1">
                     <Link
                       to={`/${entity}/${encodeURIComponent(item.id)}`}
-                      className="block truncate text-sm font-semibold hover:underline"
-                      title={item.artist ? `${item.name} · ${item.artist}` : item.name}
+                      className="relative z-20 block w-fit max-w-full truncate text-sm font-bold leading-5 hover:underline"
+                      title={name}
                     >
                       {item.name}
                     </Link>
-                    {item.artist && <p className="truncate text-xs text-[var(--muted)]">{item.artist}</p>}
+                    {item.artist && <p className="truncate text-xs">{item.artist}</p>}
+                    {!hasCounts && data && (
+                      <p className="text-xs">{error ? "Counts unavailable" : "Pending…"}</p>
+                    )}
                     {isVisible && countText && (
                       <button
                         type="button"
                         aria-label={`Highlight ${item.name}: ${countText}`}
-                        aria-pressed={focused === item.id}
-                        onClick={() => setFocused((current) => current === item.id ? undefined : item.id)}
-                        className="max-w-full break-words text-left text-xs tabular-nums text-[var(--muted)] hover:underline"
+                        aria-pressed={pinned === item.id}
+                        onClick={() => setPinned((current) => current === item.id ? undefined : item.id)}
+                        className="relative z-20 block w-fit max-w-full break-words text-left text-xs tabular-nums hover:underline aria-pressed:underline"
                       >
                         {countText}
                       </button>
                     )}
-                    {isVisible && data && !readout && (
-                      <p className="text-xs tabular-nums text-[var(--muted)]">
-                        Peak {countLabel(peak, unit)}
-                      </p>
-                    )}
+                    {!isVisible && countText && <p className="text-xs tabular-nums">{countText}</p>}
                   </div>
                   <button
                     type="button"
-                    aria-label={`Show ${item.name} on chart`}
-                    aria-pressed={isVisible}
-                    title={isVisible ? "Hide line" : "Show line"}
-                    className="control min-h-10 min-w-10 shrink-0"
+                    aria-label={`Remove ${name}`}
+                    className="relative z-20 min-h-10 min-w-10 shrink-0 rounded-md text-xl hover:bg-black/10"
                     onClick={() => {
-                      setFocused(undefined);
-                      setPicks((previous) => previous?.map((pick) => pick.item.id === item.id ? { ...pick, visible: !pick.visible } : pick) ?? []);
-                    }}
-                  >
-                    <span className="mx-auto block h-3 w-3 rounded-full border-2" style={{ background: isVisible ? COLORS[color] : "transparent", borderColor: COLORS[color] }} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${item.name}`}
-                    className="min-h-10 min-w-8 shrink-0 rounded-md text-xl text-[var(--muted)] hover:bg-[var(--paper)]"
-                    onClick={() => {
-                      setFocused(undefined);
+                      if (pinned === item.id) setPinned(undefined);
+                      setHovered(undefined);
                       setPicks((previous) => previous?.filter((pick) => pick.item.id !== item.id) ?? []);
                     }}
                   >
@@ -487,7 +545,7 @@ function TrendPicker({ mode, selected, onAdd, query }: {
 
   return (
     <div
-      className="relative w-full sm:max-w-[20rem]"
+      className="relative w-full sm:max-w-[18rem]"
       ref={root}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
@@ -501,7 +559,7 @@ function TrendPicker({ mode, selected, onAdd, query }: {
     >
       <input
         type="search"
-        className="control min-h-11 w-full"
+        className="control min-h-10 w-full"
         placeholder={mode === "albums" ? "Find an album or artist" : "Find an artist"}
         aria-label={`Search ${mode} to compare`}
         aria-controls={open ? popup : undefined}

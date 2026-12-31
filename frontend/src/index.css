@@ -59,6 +59,42 @@ body {
     text-transform: uppercase;
   }
 
+  .trend-page .page-title {
+    font-size: clamp(1.625rem, 3vw, 2.5rem);
+  }
+
+  .trend-mode {
+    appearance: none;
+    cursor: pointer;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    line-height: 1.2;
+    padding-right: 0.75em;
+    border-bottom: 2px solid currentColor;
+  }
+
+  .trend-mode option {
+    color: var(--ink);
+    background: var(--panel);
+    font-size: 1rem;
+    letter-spacing: normal;
+  }
+
+  .trend-plot {
+    height: clamp(12rem, 32svh, 17rem);
+  }
+
+  .trend-card {
+    background: var(--soft);
+    color: var(--muted);
+  }
+
+  .trend-card :focus-visible {
+    outline-color: currentColor;
+  }
+
   .control {
     display: inline-flex;
     align-items: center;
@@ -135,6 +171,17 @@ body {
 .app-content {
   padding-block: clamp(1.5rem, 5vw, 3rem) 4rem;
   scroll-margin-top: 5rem;
+}
+
+/* Reserve room for two rows of comparisons below the chart on laptops. */
+.app-content:has(> .trend-page) {
+  padding-block: 1rem;
+}
+
+@media (min-width: 1024px) {
+  .trend-plot {
+    height: clamp(12rem, 100svh - 30rem, 27rem);
+  }
 }
 
 .app-content:focus { outline: none; }

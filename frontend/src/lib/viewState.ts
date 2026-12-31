@@ -47,12 +47,13 @@ interface View<T> extends Stored<T> { key: string }
 export function useViewState<T>(
   scope: string,
   initial: T | (() => T),
+  { restoreLast = true } = {},
 ): [T, Dispatch<SetStateAction<T>>] {
   const location = useLocation();
   const lastKey = `view:last:${scope}`;
   const key = `view:entry:${JSON.stringify([location.key, location.pathname, scope])}`;
   const initialize = (): View<T> => {
-    const stored = read<Stored<T>>(key) ?? read<Stored<T>>(lastKey);
+    const stored = read<Stored<T>>(key) ?? (restoreLast ? read<Stored<T>>(lastKey) : undefined);
     return { key, value: stored ? stored.value : typeof initial === "function" ? (initial as () => T)() : initial };
   };
   const [stored, setStored] = useState(initialize);

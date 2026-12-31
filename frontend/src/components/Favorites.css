@@ -26,8 +26,7 @@
   background: var(--panel);
 }
 
-.favorite-shelf-heading,
-.favorite-pagination {
+.favorite-shelf-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -98,8 +97,7 @@
   border-radius: .75rem;
 }
 
-.favorite-tile-link:hover .favorite-name,
-.favorite-ranking-link:hover .favorite-name {
+.favorite-tile-link:hover .favorite-name {
   text-decoration: underline;
   text-underline-offset: .17em;
   text-decoration-color: var(--accent);
@@ -109,6 +107,10 @@
   width: 100%;
   aspect-ratio: 1;
   border-radius: .72rem;
+}
+
+.favorite-tile-art.favorite-portrait {
+  border-radius: 50%;
 }
 
 .favorite-tile-caption {
@@ -162,44 +164,64 @@
 
 .favorite-ranking {
   display: grid;
+  min-width: 0;
   gap: .85rem;
 }
 
-.favorite-ranking-list > li + li {
-  border-top: 1px solid var(--line);
-}
-
-.favorite-ranking-link {
+.favorite-ranking-end {
   display: grid;
-  grid-template-columns: minmax(1.3rem, auto) auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: clamp(.5rem, 2vw, 1rem);
-  padding: .7rem clamp(.65rem, 2vw, 1.25rem);
-  border-radius: .75rem;
+  justify-items: center;
+  gap: .5rem;
 }
 
-.favorite-ranking-art {
-  width: clamp(2.75rem, 12vw, 3.75rem);
-  aspect-ratio: 1;
-  border-radius: .4rem;
+.favorite-ranking-list {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(auto-fill, minmax(min(11.5rem, 100%), 1fr));
+  gap: clamp(1rem, 2vw, 1.5rem);
 }
 
-.favorite-tile-art.favorite-portrait,
-.favorite-ranking-art.favorite-portrait {
-  border-radius: 50%;
+.favorite-ranking-list .favorite-tile-link {
+  height: 100%;
+  padding: clamp(.6rem, 1.2vw, .9rem);
+  border-radius: 1.125rem;
+  box-shadow: 0 2px 5px rgb(0 0 0 / .06);
+}
+
+.favorite-ranking-list .favorite-tile-link:is(:hover, :focus-visible) {
+  border-color: var(--accent);
+}
+
+.favorite-ranking-list .favorite-tile-caption {
+  padding-bottom: 0;
+}
+
+.favorite-ranking-list .favorite-tile-art {
+  display: flex;
+}
+
+.favorite-ranking-list .favorite-name {
+  font-size: 1rem;
 }
 
 .favorite-ranking-count {
-  justify-self: end;
-  text-align: end;
-  font-size: clamp(.7rem, 2.4vw, .85rem);
+  margin-top: .15rem;
+  font-size: .85rem;
   font-weight: 670;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
-.favorite-ranking-count .favorite-detail {
-  font-size: clamp(.65rem, 2.2vw, .78rem);
-  font-weight: 450;
+.favorite-ranking-count + .favorite-detail {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .favorite-ranking-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem .85rem;
+  }
 }
 
 .favorite-empty,

@@ -88,10 +88,15 @@ test("saved relative defaults apply per page, with History initially all time", 
     else delete globalThis.localStorage;
   });
   assert.equal(defaultRange("history"), undefined);
-  assert.equal(setSavedPreset("artists", "3m"), true);
+  for (const page of ["artists", "albums"]) {
+    values.set(`music-dashboard:default-range:${page}`, "1y");
+    assert.deepEqual(defaultRange(page), rangeForPreset("6m"));
+  }
+  values.clear();
+  assert.equal(setSavedPreset("history", "3m"), true);
   assert.deepEqual([...values.values()], ["3m"]);
-  assert.deepEqual(defaultRange("artists"), rangeForPreset("3m"));
+  assert.deepEqual(defaultRange("history"), rangeForPreset("3m"));
   assert.deepEqual(defaultRange("favorites"), rangeForPreset("6m"));
-  assert.equal(setSavedPreset("artists", undefined), true);
-  assert.deepEqual(defaultRange("artists"), rangeForPreset("6m"));
+  assert.equal(setSavedPreset("history", undefined), true);
+  assert.equal(defaultRange("history"), undefined);
 });

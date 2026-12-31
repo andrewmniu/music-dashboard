@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
+from .public import PublicLimits
 from .db import pool
 from .routers import album, artist, artwork, favorites, history, track, trends
 
@@ -17,7 +18,10 @@ async def lifespan(app: FastAPI):
     pool.close()
 
 
-app = FastAPI(title="music-dashboard API", lifespan=lifespan)
+app = FastAPI(title="music-dashboard API", lifespan=lifespan,
+              openapi_url=None if settings.public_dashboard else "/openapi.json")
+if settings.public_dashboard:
+    app.add_middleware(PublicLimits)
 
 app.add_middleware(
     CORSMiddleware,

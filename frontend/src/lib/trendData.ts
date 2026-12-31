@@ -1,6 +1,8 @@
 import {
   albumTrendsURL,
   artistTrendsURL,
+  getJSON,
+  peekJSON,
   type ArtistList,
   type ArtistTrends,
   fetchTopAlbums,
@@ -10,7 +12,6 @@ import {
   type AlbumTrendItem,
   type Bucket,
 } from "../api";
-import { toYMD } from "./format";
 
 export type TrendMode = "artists" | "albums";
 
@@ -80,6 +81,16 @@ export async function searchSeries(
     : (await searchAlbums(term, range)).map(albumItem);
 }
 
+// Removing a line only changes which columns we render. Keep the same request
+// while its points cover the remaining IDs in the same mode, dates and bucket.
+export function seriesIdsForRequest(
+  ids: string[],
+  range: string,
+  loaded?: { range: string; ids: string[] },
+) {
+  return loaded?.range === range && ids.every((id) => loaded.ids.includes(id)) ? loaded.ids : ids;
+}
+
 export function seriesURL(mode: TrendMode, query: TrendQuery, ids: string[]) {
   return mode === "albums"
     ? albumTrendsURL({ ...query, albums: ids })
@@ -95,6 +106,42 @@ export function normalizeSeries(data: TrendData | ArtistTrends): TrendData {
       date: data.dates[index],
       counts: Object.fromEntries(data.artists.map((name) => [name, Number(point[name]) || 0])),
     })),
+  };
+}
+
+/** Only extend a chart within the same query. Zoomed edge buckets can be
+ * partial, so a different range must be aggregated by the server. */
+export async function loadTrendSeries(
+  mode: TrendMode,
+  query: TrendQuery,
+  ids: string[],
+  previous?: { ids: string[]; data: TrendData },
+): Promise<TrendData> {
+  const url = seriesURL(mode, query, ids);
+  if (previous && query.bucket === previous.data.bucket && !peekJSON(url)
+    && previous.ids.every((id) => ids.includes(id))) {
+    const added = ids.filter((id) => !previous.ids.includes(id));
+    if (!added.length) return previous.data;
+    const extra = normalizeSeries(await getJSON<TrendData | ArtistTrends>(seriesURL(mode, query, added)));
+    const merged = mergeSeries(previous.data, extra);
+    if (merged) return merged;
+  }
+  return normalizeSeries(await getJSON<TrendData | ArtistTrends>(url));
+}
+
+function mergeSeries(base: TrendData, extra: TrendData): TrendData | undefined {
+  if (base.bucket !== extra.bucket) return undefined;
+  // Artist responses trim inactive edges. Join by date, never by array index.
+  // Disjoint responses need a combined query to establish the intervening dates.
+  const rows = new Map(base.points.map((point) => [point.date, point]));
+  if (rows.size && extra.points.length && !extra.points.some(({ date }) => rows.has(date))) return undefined;
+  for (const { date, counts } of extra.points) {
+    rows.set(date, { date, counts: { ...rows.get(date)?.counts, ...counts } });
+  }
+  return {
+    bucket: base.bucket,
+    ...(base.image_urls || extra.image_urls ? { image_urls: { ...base.image_urls, ...extra.image_urls } } : {}),
+    points: [...rows.values()].sort((a, b) => a.date.localeCompare(b.date)),
   };
 }
 
@@ -133,29 +180,16 @@ export function zoomTrendRange(
   };
 }
 
-export function completeTrendPoints(
-  data: TrendData,
-  range: TrendRange,
-  bounds: { earliest: string; latest: string },
-  today: Date,
-) {
-  const todayYmd = toYMD(today);
-  const begin = range.start && range.start > bounds.earliest ? range.start : bounds.earliest;
-  const end = range.end && range.end < bounds.latest ? range.end : bounds.latest;
-
-  // Only consider returned dates. A gap outside the chart's first or last
-  // bucket may represent missing coverage, so don't synthesize a denominator.
-  return data.points.filter(({ date }) => {
-    if (date < begin) return false;
-    const next = new Date(dateMs(date));
-    if (data.bucket === "month") {
-      next.setUTCMonth(next.getUTCMonth() + 1);
-    } else {
-      next.setUTCDate(next.getUTCDate() + (data.bucket === "week" ? 7 : 1));
-    }
-    const lastDay = new Date(next.getTime() - DAY_MS).toISOString().slice(0, 10);
-    return lastDay <= end && lastDay < todayYmd;
-  });
+// The API clips counts to the selected dates, including partial edge buckets.
+export function trendStats(points: TrendPoint[], id: string) {
+  let total = 0;
+  let peak = 0;
+  for (const point of points) {
+    const count = countAt(point, id);
+    total += count;
+    peak = Math.max(peak, count);
+  }
+  return { total, peak };
 }
 
 export function countAt(point: TrendPoint, id: string) {

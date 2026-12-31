@@ -1,0 +1,23 @@
+[Unit]
+Description=Public listening dashboard
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User=music_web
+WorkingDirectory=/opt/music-dashboard/current/backend
+Environment=DATABASE_URL=postgresql:///listening_history
+Environment=PUBLIC_DASHBOARD=true
+ExecStart=/opt/music-dashboard/current/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8011 --proxy-headers --forwarded-allow-ips=127.0.0.1 --no-access-log --limit-concurrency 40
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=strict
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

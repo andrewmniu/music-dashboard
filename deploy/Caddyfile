@@ -1,0 +1,15 @@
+# managed by music-dashboard/deploy/public.sh
+DASHBOARD_HOST {
+    encode gzip
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+        X-Frame-Options DENY
+        -Server
+    }
+    @write not method GET HEAD
+    respond @write 405
+    reverse_proxy 127.0.0.1:8011 {
+        header_up X-Forwarded-For {remote_host}
+    }
+}
